@@ -18,6 +18,8 @@ import { guessCategoryIcon, renderCategoryIcon } from "./categoryIcons";
 import { activatable, CategoryEditModal, CategoryManager, editCategoryDialogs } from "./ledgerCategoryUI";
 import { NotionMultiSelect, NotionSelect } from "./notionSelect";
 import { scrollPageToTop } from "./pageScroll";
+import { createSubBackBtn } from "./subPageTopbar";
+import { parseQuickEntry } from "./ledgerQuickParse";
 import { keywordMatch } from "./filters";
 import type { SearchHit } from "./memoSearch";
 import {
@@ -69,6 +71,10 @@ const REC_CHUNK = 60;
 /** 首页「最近交易」：近 3 天（含今天）最多 20 条 */
 const RECENT_DAYS = 2;
 const RECENT_MAX = 20;
+/** 金额历史匹配只扫最近 N 条（store.records 已按日期新→旧）：性能优先，实测后可调 */
+const RECENT_MATCH_SCAN = 500;
+/** 一句话记账 / 金额匹配的输入防抖（ms）：停顿这么久才识别一次，避免逐键重绘表单 */
+const QUICK_PARSE_DEBOUNCE = 350;
 
 /**
  * 「报表」页的统计维度。
@@ -166,8 +172,11 @@ interface Draft {
   categoryId: string; subId: string; accountId: string; toAccountId: string; ledgerId: string;
   refund: string; discount: string; note: string; tags: string;
   reimbAccountId: string; reimbAmount: string; reimbDetail: string;
+  advance: boolean;
   address: string; creator: string; other: string; files: string;
   clock?: string; importBatchId?: string;
+  /** 一句话记账输入框的原文（表单重绘时回填输入框） */
+  smart?: string;
 }
 
 /**
@@ -464,6 +473,13 @@ export class LedgerPage {
   private sheetAdvOpen = false;
   /** 记一笔草稿（浮层内切到分类管理再回来时不丢） */
   private sheetDraft: Draft | null = null;
+  /** 分类被手动点选过：手动选过本笔就不再做金额历史匹配（时间预选不算手动） */
+  private catTouched = false;
+  /** 一句话记账 / 金额匹配的防抖计时器（buildSheet 重建时取消，避免打到旧表单上） */
+  private quickTimer: number | null = null;
+  private amtTimer: number | null = null;
+  /** 智能输入框重绘前的光标位置（重绘后接回） */
+  private quickCaret = 0;
   /** 单条记录编辑页（null = 不在编辑）：整页二级页不弹 sheet，移动端可视面积不再被浮层压掉 */
   private editRec: Draft | null = null;
   private editSentinelArmed = false;
@@ -619,6 +635,7 @@ export class LedgerPage {
     this.dataPage = null;
     this.sheetEl = null;
     this.editFormEl = null;
+    this.clearQuickTimers();
     this.detachVpListener();
     this.detachRecObserver();
     this.recListEl = null;
@@ -711,6 +728,17 @@ export class LedgerPage {
     return !!this.editRec || !!this.overlay;
   }
 
+  /**
+   * 是否停在整页二级视图（记录编辑 / 所有交易 / 日历详情 / 资产详情 /
+   * 设置子页（含导入导出向导）/ 报表下钻 / 图标选择 / 分类管理）：
+   * 手机端据此收起章节顶栏，让二级页自己的 ⌄ 顶栏贴到状态栏正下方。
+   * 六大主页面（首页/资产/预算/统计/报表/设置本体）不算——顶栏为它们保留。
+   */
+  isSubpageOpen(): boolean {
+    return !!(this.editRec || this.allRecOpen || this.calOpen || this.assetDetailId
+      || this.settingsSub || this.reportDrill || this.iconPickFor || this.mgrOpen);
+  }
+
   /** 是否停在记账首页本体（FAB 占据右下角：「回到顶部」钮为此让位） */
   isHome(): boolean {
     return !this.destroyed && this.page === "home"
@@ -777,6 +805,7 @@ export class LedgerPage {
       this.acctOf(r.toAccountId ?? "")?.name ?? "",
       this.ledgerName(r.ledgerId),
       r.kind === "expense" ? "支出" : r.kind === "income" ? "收入" : "转账",
+      r.advance ? "预支" : "",
       String(actualAmount(r)),
       r.currency || this.cfg.baseCurrency,
     ].join("\n");
@@ -818,9 +847,19 @@ export class LedgerPage {
     }
     // adjustResize 机型：布局视口本身已收缩，fixed bottom:0 本就贴着键盘顶，不再叠加抬升
     if (this.idleInnerH > 0 && innerH < this.idleInnerH - 5) kb = 0;
-    if (kb === this.lastKb) return;
-    this.lastKb = kb;
-    this.overlay.style.bottom = kb > 0 ? `${kb}px` : "";
+    if (kb !== this.lastKb) {
+      this.lastKb = kb;
+      this.overlay.style.bottom = kb > 0 ? `${kb}px` : "";
+    }
+    /* sheet 必须整体落在「可见区」内：底边贴键盘顶（overlay.bottom 已让位），
+       顶边不得越过可视区顶——所以限高用可视区高度 vp.height，而不是 innerH - kb。
+       后者从布局视口顶算起：浏览器为露出光标把可视区上移（vp.offsetTop > 0）后
+       会多算一段，sheet 顶边的金额行就被顶出屏幕外；且 sheet 越高浏览器越要平移，
+       来回拉扯停不下来。adjustResize 机型（kb=0 但视口已收缩）同样按可视区限高。
+       键盘收起后还原，交给 CSS 的 82vh 上限。 */
+    const covered = kb > 0 || (this.idleInnerH > 0 && innerH < this.idleInnerH - 5);
+    const fit = covered && scaleOk ? `${Math.max(Math.round(vp.height) - 12, 220)}px` : "";
+    if (this.sheetEl && this.sheetEl.style.maxHeight !== fit) this.sheetEl.style.maxHeight = fit;
   }
 
   /* ────────────────────────── 基础渲染 ────────────────────────── */
@@ -856,16 +895,12 @@ export class LedgerPage {
       /* 预算页是首页二级入口：页头左侧固定给返回（PC 端没有系统返回键）。
          来源页缺失时兜底回首页，保证按钮不会因为状态异常而消失。 */
       if (this.page === "budget") {
-        const back = header.createEl("button", {
-          cls: "db-led-back",
-          attr: { type: "button", "aria-label": "返回上一页" },
-        });
-        setIcon(back.createSpan({ cls: "db-led-back-icon" }), "chevron-left");
-        back.createSpan({ text: "返回" });
-        back.addEventListener("click", () => {
+        /* 预算页是主页面级入口（顶栏不收起）：返回做成 ⌄ 共用按钮，排到左侧 */
+        const back = createSubBackBtn(header, "返回上一页", () => {
           const to = this.budgetBackTo && this.budgetBackTo !== "budget" ? this.budgetBackTo : "home";
           this.setPage(to);
         });
+        back.addClass("db-led-header-back");
       }
       const addBtn = header.createEl("button", {
         cls: "db-led-add", attr: { type: "button", "aria-label": "记一笔", title: "记一笔" },
@@ -911,15 +946,48 @@ export class LedgerPage {
   }
 
   private recordRow(parent: HTMLElement, r: LedgerRecord, onClick: () => void): void {
-    const row = parent.createDiv({ cls: "db-led-row" });
     const isTr = r.kind === "transfer";
+    const isAdv = !isTr && r.kind === "expense" && !!r.advance;
+    const row = parent.createDiv({ cls: `db-led-row${isAdv ? " is-adv" : ""}` });
     const kls = this.kindClass(r.kind);
     const cat = this.catOf(r.categoryId);
     const rowIcon = row.createDiv({ cls: `db-led-row-icon ${kls}` });
     if (!isTr && cat) renderCategoryIcon(rowIcon, cat.icon || guessCategoryIcon(cat.name), cat.name);
     else rowIcon.setText(isTr ? "转" : (cat?.name ?? "未")[0]);
     const mid = row.createDiv({ cls: "db-led-row-mid" });
-    mid.createDiv({ cls: "db-led-row-title", text: isTr ? "转账" : this.catLabel(r) });
+    const title = mid.createDiv({ cls: "db-led-row-title" });
+    title.createSpan({ cls: "db-led-row-name", text: isTr ? "转账" : this.catLabel(r) });
+    if (isAdv) title.createSpan({ cls: "db-led-adv-badge", text: "预支" });
+    /* 预支行左侧勾选框：勾上立即转回普通支出（去掉橙色、角标与勾选框，就地更新不重绘列表） */
+    if (isAdv && !this.batchMode) {
+      const box = row.createDiv({
+        cls: "db-led-checkbox db-led-adv-undo",
+        attr: { role: "checkbox", tabindex: "0", "aria-checked": "false", "aria-label": "取消预支" },
+      });
+      setIcon(box, "check");
+      row.prepend(box);
+      const undo = () => {
+        if (box.hasClass("is-checked")) return;
+        box.addClass("is-checked");
+        box.setAttribute("aria-checked", "true");
+        void (async () => {
+          try {
+            await this.store.updateRecord({ ...r, advance: undefined });
+            row.removeClass("is-adv");
+            title.querySelector(".db-led-adv-badge")?.remove();
+            box.remove();
+          } catch (e) {
+            box.removeClass("is-checked");
+            box.setAttribute("aria-checked", "false");
+            new Notice(`取消预支失败：${e instanceof Error ? e.message : String(e)}`);
+          }
+        })();
+      };
+      box.addEventListener("click", e => { e.stopPropagation(); undo(); });
+      box.addEventListener("keydown", e => {
+        if ((e.key === "Enter" || e.key === " ") && !e.repeat) { e.preventDefault(); e.stopPropagation(); undo(); }
+      });
+    }
     const subBits: string[] = [];
     if (r.clock) subBits.push(r.clock);
     if (isTr) {
@@ -993,7 +1061,7 @@ export class LedgerPage {
     const budget = this.budgetForMonth(cur);
     const days = moment(cur + "-01").daysInMonth();
 
-    /* 概览卡：本月收入 / 支出 / 结余 + 预算 / 日均预算（点预算两格进预算页） */
+    /* 概览卡：本月收入 / 支出 / 结余 + 预算 / 剩余日均（点预算两格进预算页） */
     const hero = body.createDiv({ cls: "db-led-card db-led-hero" });
     const grid = hero.createDiv({ cls: "db-led-hero-grid" });
     const cell = (label: string, value: number, cls: string) => {
@@ -1011,14 +1079,17 @@ export class LedgerPage {
       const lab = el.createDiv({ cls: "db-led-hero-label" });
       lab.createSpan({ text: label });
       setIcon(lab.createSpan({ cls: "db-led-hero-chev" }), "chevron-right");
-      el.createDiv({ cls: "db-led-hero-value", text: value > 0 ? fmtMoney(value) : "—" });
+      const txt = value > 0 ? fmtMoney(value) : value < 0 ? `-${fmtMoney(-value)}` : "—";
+      el.createDiv({ cls: "db-led-hero-value", text: txt });
       el.addEventListener("click", () => {
         this.budgetMonth = moment().format("YYYY-MM");
         this.setPage("budget");
       });
     };
     budgetCell("预算", budget.total, "is-budget");
-    budgetCell("日均预算", budget.total > 0 ? budget.total / days : 0, "is-day");
+    /* 剩余日均：预算余额 ÷ 剩余天数（含今天），随支出推进每天重算 */
+    const restDays = Math.max(1, days - moment().date() + 1);
+    budgetCell("剩余日均", budget.total > 0 ? round2((budget.total - sum.expense) / restDays) : 0, "is-day");
 
     /* 当月日历卡：格子显示每天收/支，点格子（或卡片空白）进日历详情页 */
     this.renderHomeCalendar(body);
@@ -1273,11 +1344,8 @@ export class LedgerPage {
   /** 日历详情页：月切换 + 月历（选中日高亮）+ 当天流水 */
   private renderCalendarDetail(host: HTMLElement): void {
     const head = host.createDiv({ cls: "db-led-subhead" });
-    const back = head.createEl("button", { cls: "db-led-back", attr: { type: "button", "aria-label": "返回首页" } });
-    setIcon(back.createSpan({ cls: "db-led-back-icon" }), "chevron-left");
-    back.createSpan({ text: "返回" });
-    back.addEventListener("click", () => this.closeCalendarDetail());
-    head.createSpan({ cls: "db-led-subhead-title", text: "日历" });
+    createSubBackBtn(head, "返回首页", () => this.closeCalendarDetail());
+    head.createSpan({ cls: "db-sub-head-title", text: "日历" });
 
     const body = host.createDiv({ cls: "db-led-body" });
     this.renderMonthNav(body, ym => this.store.monthRecords(ym).length > 0);
@@ -1478,6 +1546,8 @@ export class LedgerPage {
     } else {
       recs.sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
     }
+    /* 预支置顶：勾了预支的支出排在最前（稳定排序，组内仍按当前排序），方便随时回来编辑 */
+    if (recs.length > 1) recs.sort((a, b) => Number(!!b.advance) - Number(!!a.advance));
     this.recFiltered = recs;
   }
 
@@ -1496,12 +1566,8 @@ export class LedgerPage {
     this.recShown = Math.min(this.recShown, Math.max(this.recFiltered.length, REC_CHUNK));
 
     const head = host.createDiv({ cls: "db-led-subhead" });
-    const back = head.createEl("button", { cls: "db-led-back", attr: { type: "button", "aria-label": "返回首页" } });
-    setIcon(back.createSpan({ cls: "db-led-back-icon" }), "chevron-left");
-    back.createSpan({ text: "返回" });
-    back.addEventListener("click", () => this.closeAllRecords());
-    head.createSpan({ cls: "db-led-subhead-title", text: "所有交易" });
-    head.createDiv({ cls: "db-led-subhead-spacer" });
+    createSubBackBtn(head, "返回首页", () => this.closeAllRecords());
+    head.createSpan({ cls: "db-sub-head-title", text: "所有交易" });
     if (this.batchMode) {
       const all = head.createEl("button", {
         cls: "db-led-btn-ghost",
@@ -2040,6 +2106,7 @@ export class LedgerPage {
         const k = val("kind") as LedgerKind;
         if (k !== nr.kind) {
           nr.kind = k;
+          if (k !== "expense") nr.advance = undefined;
           if (k === "transfer") {
             nr.categoryId = "";
             nr.subId = undefined;
@@ -2178,11 +2245,8 @@ export class LedgerPage {
     const acct = this.cfg.accounts.find(a => a.id === this.assetDetailId);
     if (!acct) { this.assetDetailId = null; this.render(); return; }
     const head = host.createDiv({ cls: "db-led-subhead" });
-    const back = head.createEl("button", { cls: "db-led-back", attr: { type: "button", "aria-label": "返回资产" } });
-    setIcon(back.createSpan({ cls: "db-led-back-icon" }), "chevron-left");
-    back.createSpan({ text: "返回" });
-    back.addEventListener("click", () => this.closeAssetDetail());
-    head.createSpan({ cls: "db-led-subhead-title", text: acct.name });
+    createSubBackBtn(head, "返回资产", () => this.closeAssetDetail());
+    head.createSpan({ cls: "db-sub-head-title", text: acct.name });
 
     const body = host.createDiv({ cls: "db-led-body" });
 
@@ -2710,7 +2774,9 @@ export class LedgerPage {
    */
   private reportFlowCard(body: HTMLElement, months: string[]): void {
     const card = this.card(body, "逐月收支");
-    card.addClass("db-led-rpt-card db-led-rpt-flow");
+    /* addClass 每次只能接一个类名（Obsidian 的实现不拆空格，多类名会抛 DOMException） */
+    card.addClass("db-led-rpt-card");
+    card.addClass("db-led-rpt-flow");
     const outVals = months.map(ym => this.reportMonthTotal(ym, "expense"));
     const inVals = months.map(ym => this.reportMonthTotal(ym, "income"));
     const hasData = outVals.some(v => v !== 0) || inVals.some(v => v !== 0);
@@ -2891,11 +2957,8 @@ export class LedgerPage {
     const d = this.reportDrill;
     if (!d) return;
     const head = host.createDiv({ cls: "db-led-subhead" });
-    const back = head.createEl("button", { cls: "db-led-back", attr: { type: "button", "aria-label": "返回报表" } });
-    setIcon(back.createSpan({ cls: "db-led-back-icon" }), "chevron-left");
-    back.createSpan({ text: "返回" });
-    back.addEventListener("click", () => this.closeReportDrill());
-    head.createSpan({ cls: "db-led-subhead-title", text: this.reportDrillTitle(d) });
+    createSubBackBtn(head, "返回报表", () => this.closeReportDrill());
+    head.createSpan({ cls: "db-sub-head-title", text: this.reportDrillTitle(d) });
 
     const body = host.createDiv({ cls: "db-led-body" });
     this.renderMonthNav(body, ym => this.store.monthRecords(ym).length > 0);
@@ -3101,11 +3164,8 @@ export class LedgerPage {
       return;
     }
     const head = host.createDiv({ cls: "db-led-subhead" });
-    const back = head.createEl("button", { cls: "db-led-back", attr: { type: "button", "aria-label": "返回设置" } });
-    setIcon(back.createSpan({ cls: "db-led-back-icon" }), "chevron-left");
-    back.createSpan({ text: "返回" });
-    back.addEventListener("click", () => this.closeSettingsSub());
-    head.createSpan({ cls: "db-led-subhead-title", text: SUB_TITLES[key] });
+    createSubBackBtn(head, "返回设置", () => this.closeSettingsSub());
+    head.createSpan({ cls: "db-sub-head-title", text: SUB_TITLES[key] });
     const body = host.createDiv({ cls: "db-led-body" });
     const refresh = () => this.render();
     if (key === "ledgers") this.renderLedgerSection(body, refresh);
@@ -3120,11 +3180,8 @@ export class LedgerPage {
     const acct = this.cfg.accounts.find(a => a.id === this.iconPickFor);
     if (!acct) { this.iconPickFor = null; this.render(); return; }
     const head = host.createDiv({ cls: "db-led-subhead" });
-    const back = head.createEl("button", { cls: "db-led-back", attr: { type: "button", "aria-label": "返回账户管理" } });
-    setIcon(back.createSpan({ cls: "db-led-back-icon" }), "chevron-left");
-    back.createSpan({ text: "返回" });
-    back.addEventListener("click", () => this.closeIconPicker());
-    head.createSpan({ cls: "db-led-subhead-title", text: `图标：${acct.name}` });
+    createSubBackBtn(head, "返回账户管理", () => this.closeIconPicker());
+    head.createSpan({ cls: "db-sub-head-title", text: `图标：${acct.name}` });
     const body = host.createDiv({ cls: "db-led-body" });
     body.createDiv({ cls: "db-led-group-hint", text: "支付宝、微信这类平台用官方 logo；银行卡、现金等用通用图标。选「自动」会按账户名匹配。" });
     const grid = body.createDiv({ cls: "db-led-icon-grid" });
@@ -3294,8 +3351,10 @@ export class LedgerPage {
       categoryId: "", subId: "", accountId: firstAcct, toAccountId: "", ledgerId: firstLedger,
       refund: "", discount: "", note: "", tags: "",
       reimbAccountId: "", reimbAmount: "", reimbDetail: "",
+      advance: false,
       address: "", creator: this.cfg.username, other: "", files: "",
       clock: "",
+      smart: "",
     };
   }
 
@@ -3307,8 +3366,10 @@ export class LedgerPage {
       refund: r.refund ? String(r.refund) : "", discount: r.discount ? String(r.discount) : "",
       note: r.note || "", tags: (r.tags || []).join(", "),
       reimbAccountId: r.reimbAccountId || "", reimbAmount: r.reimbAmount ? String(r.reimbAmount) : "", reimbDetail: r.reimbDetail || "",
+      advance: !!r.advance,
       address: r.address || "", creator: r.creator || "", other: r.other || "", files: (r.files || []).join(", "),
       clock: r.clock || "", importBatchId: r.importBatchId,
+      smart: "",
     };
   }
 
@@ -3344,6 +3405,13 @@ export class LedgerPage {
 
   /** 打开「记一笔」sheet（新建专用；编辑单条记录走 openRecordEditor 整页）：只创建一次浮层，之后靠 buildSheet 原地重绘，避免反复 push/back history 产生竞态 */
   private openRecordSheet(draft: Draft): void {
+    this.catTouched = false;
+    /* 第一层自动分类：早餐 / 午餐 / 晚餐时间窗内预选「餐饮」对应二级分类（不算手动选择，
+       之后输入金额仍可被金额历史匹配覆盖） */
+    if (!draft.id && !draft.categoryId) {
+      const meal = this.timeMealCategory();
+      if (meal) { draft.categoryId = meal.categoryId; draft.subId = meal.subId; }
+    }
     this.sheetDraft = draft;
     this.mgrOpen = false;
     const overlay = this.openOverlay();
@@ -3473,15 +3541,16 @@ export class LedgerPage {
     else if (draftCat && draft.subId && !draftCat.subs.find(s => s.id === draft.subId)) draft.subId = "";
     sheet.empty();
     sheet.removeClass("is-mgr");
+    /* 上一轮表单的识别计时器作废：重绘后输入框是新节点，旧回调不许再动这份草稿 */
+    this.clearQuickTimers();
 
-    /* 头部：整页编辑页 = 返回 + 收支切换（P1 顶栏样式：文字 + 下划线）+ 编辑分类；
-       记一笔浮层 = 关闭 + 同款。返回与底部保存 / 删除条共用「有光标就收」的显隐 */
+    /* 头部：整页编辑页 = 「⌄ 收起」+ 收支切换（P1 顶栏样式：文字 + 下划线）+ 编辑分类；
+       记一笔浮层 = 关闭 + 同款。收起与底部保存 / 删除条共用「有光标就收」的显隐 */
     const head = sheet.createDiv({ cls: "db-led-sheet-head" });
     let backEl: HTMLElement | null = null;
     if (this.editRec) {
-      backEl = head.createEl("button", { cls: "db-led-back", attr: { type: "button", "aria-label": "返回列表" } });
-      setIcon(backEl.createSpan({ cls: "db-led-back-icon" }), "chevron-left");
-      backEl.createSpan({ text: "返回" });
+      backEl = head.createDiv({ cls: "db-sub-head-btn", attr: { role: "button", tabindex: "0", "aria-label": "返回列表" } });
+      setIcon(backEl, "chevron-down");
       backEl.addEventListener("click", () => this.closeRecordEditor());
     } else {
       const close = head.createDiv({ cls: "db-led-sheet-close", attr: { role: "button", tabindex: "0", "aria-label": "关闭" } });
@@ -3498,6 +3567,9 @@ export class LedgerPage {
         draft.kind = kind;
         draft.categoryId = "";
         draft.subId = "";
+        /* 切页签把分类清空了，本笔重新开放自动匹配 */
+        this.catTouched = false;
+        if (kind !== "expense") draft.advance = false;
         if (kind === "transfer" && (!draft.toAccountId || draft.toAccountId === draft.accountId)) {
           draft.toAccountId = cfg.accounts.find(a => !a.archived && a.id !== draft.accountId)?.id ?? "";
         }
@@ -3518,16 +3590,65 @@ export class LedgerPage {
     const body = sheet.createDiv({ cls: "db-led-sheet-body" });
     const isTr = draft.kind === "transfer";
 
+    /* 一句话记账（仅新建）：表单最上方的智能识别输入。停顿 ~350ms 或回车即解析：
+       金额 / 分类 / 账户 / 账本 / 标签 / 日期直接填进表单，剩余文字进备注，随时可手改。 */
+    if (isNew) {
+      const quickRow = body.createDiv({ cls: "db-led-quick" });
+      setIcon(quickRow.createSpan({ cls: "db-led-quick-icon" }), "sparkles");
+      const quick = quickRow.createEl("input", {
+        cls: "db-led-quick-input",
+        attr: { type: "text", placeholder: "一句话记账：午饭 15 wx", "aria-label": "一句话记账" },
+      });
+      quick.value = draft.smart ?? "";
+      quick.addEventListener("input", () => {
+        draft.smart = quick.value;
+        if (this.quickTimer !== null) activeWindow.clearTimeout(this.quickTimer);
+        this.quickTimer = activeWindow.setTimeout(() => {
+          this.quickTimer = null;
+          if (quick.isConnected) this.applyQuickParse(sheet, draft, quick);
+        }, QUICK_PARSE_DEBOUNCE);
+      });
+      quick.addEventListener("keydown", e => {
+        /* 中文输入法选词的 Enter 不算回车提交 */
+        if (e.key !== "Enter" || e.isComposing) return;
+        e.preventDefault();
+        if (this.quickTimer !== null) { activeWindow.clearTimeout(this.quickTimer); this.quickTimer = null; }
+        if (quick.isConnected) this.applyQuickParse(sheet, draft, quick);
+      });
+    }
+
     /* 金额 + 日期 */
     const amtRow = body.createDiv({ cls: "db-led-amount-row" });
     const amount = amtRow.createEl("input", {
       cls: "db-led-amount", attr: { type: "text", inputMode: "decimal", placeholder: "0.00", "aria-label": "金额" },
     });
     amount.value = draft.amount;
-    amount.addEventListener("input", () => { draft.amount = amount.value; });
+    amount.addEventListener("input", () => {
+      draft.amount = amount.value;
+      /* 第二层自动分类：停顿 ~350ms 后拿金额去最近记录里匹配（手动选过分类就不做） */
+      if (this.amtTimer !== null) activeWindow.clearTimeout(this.amtTimer);
+      this.amtTimer = activeWindow.setTimeout(() => {
+        this.amtTimer = null;
+        if (amount.isConnected) this.autoMatchCategory(sheet, draft);
+      }, QUICK_PARSE_DEBOUNCE);
+    });
     const date = amtRow.createEl("input", { cls: "db-led-date", attr: { type: "date", "aria-label": "日期" } });
     date.value = draft.date;
     date.addEventListener("change", () => { if (date.value) draft.date = date.value; });
+
+    /* 预支（仅支出）：勾上表示可能发生、但先按支出记账；列表里置顶并用独立色区分 */
+    if (draft.kind === "expense") {
+      const advRow = activatable(body.createDiv({ cls: `db-led-advance${draft.advance ? " is-on" : ""}` }), "预支");
+      advRow.setAttribute("role", "switch");
+      advRow.setAttribute("aria-checked", draft.advance ? "true" : "false");
+      advRow.createSpan({ cls: "db-led-advance-label", text: "预支" });
+      advRow.createSpan({ cls: "db-led-switch" }).createSpan({ cls: "db-led-switch-knob" });
+      advRow.addEventListener("click", () => {
+        draft.advance = !draft.advance;
+        advRow.toggleClass("is-on", draft.advance);
+        advRow.setAttribute("aria-checked", draft.advance ? "true" : "false");
+      });
+    }
 
     /* 币种 chips */
     if (cfg.currencies.length > 1) {
@@ -3559,6 +3680,7 @@ export class LedgerPage {
           onDone: () => this.buildSheet(sheet, draft, false),
         }));
         cell.addEventListener("click", () => {
+          this.catTouched = true;
           const on = draft.categoryId !== c.id;
           draft.categoryId = on ? c.id : "";
           if (!on) draft.subId = "";
@@ -3613,6 +3735,7 @@ export class LedgerPage {
             onDone: () => this.buildSheet(sheet, draft, false),
           }));
           cell.addEventListener("click", () => {
+            this.catTouched = true;
             draft.subId = draft.subId === s.id ? "" : s.id;
             this.buildSheet(sheet, draft, false);
           });
@@ -3786,51 +3909,207 @@ export class LedgerPage {
         }).open();
       });
     }
-    const save = foot.createEl("button", { cls: "db-led-save", attr: { type: "button" }, text: isNew ? "记一笔" : "保存" });
-    save.addEventListener("click", () => {
-      const amt = parseFloat(draft.amount);
-      if (!isFinite(amt) || amt <= 0) { new Notice("请填写金额"); amount.focus(); return; }
-      if (draft.kind === "transfer") {
-        if (!draft.toAccountId) { new Notice("请选择转入账户"); return; }
-        if (draft.toAccountId === draft.accountId) { new Notice("转入账户不能与转出账户相同"); return; }
-      } else if (!draft.categoryId) { new Notice("请选择类别"); return; }
-      const rate = parseFloat(draft.rate);
-      const rec: LedgerRecord = {
-        id: draft.id ?? makeRecordId(),
-        date: draft.date || moment().format("YYYY-MM-DD"),
-        kind: draft.kind,
-        amount: round2(amt),
-        categoryId: draft.kind === "transfer" ? "" : draft.categoryId,
-        subId: draft.kind === "transfer" ? undefined : (draft.subId || undefined),
-        accountId: draft.accountId || (cfg.accounts[0]?.id ?? ""),
-        toAccountId: draft.kind === "transfer" ? draft.toAccountId : undefined,
-        ledgerId: draft.ledgerId || (cfg.ledgers[0]?.id ?? ""),
-        refund: round2(num(draft.refund)),
-        discount: round2(num(draft.discount)),
-        note: draft.note.trim(),
-        tags: draft.tags.split(/[,，]/).map(t => t.trim()).filter(Boolean),
-        reimbAccountId: draft.reimbAccountId || undefined,
-        reimbAmount: draft.reimbAccountId ? round2(num(draft.reimbAmount)) : num(draft.reimbAmount) ? round2(num(draft.reimbAmount)) : undefined,
-        reimbDetail: draft.reimbDetail.trim() || undefined,
-        currency: draft.currency || cfg.baseCurrency,
-        rate: isFinite(rate) && rate > 0 ? rate : undefined,
-        address: draft.address.trim(),
-        creator: draft.creator.trim() || cfg.username,
-        other: draft.other.trim(),
-        files: draft.files.split(/[,，]/).map(t => t.trim()).filter(Boolean),
-        createdAt: draft.createdAt,
-        clock: draft.clock || undefined,
-        importBatchId: draft.importBatchId,
-      };
+    /* 新建时双按钮：再记一笔（左，保存后清空继续）+ 记一笔（右，保存并收起）；编辑只留保存 */
+    const submit = (again: boolean): void => {
+      const rec = this.validateDraft(draft, amount);
+      if (!rec) return;
       void (async () => {
         try {
           if (isNew) await this.store.addRecord(rec); else await this.store.updateRecord(rec);
-          this.dismissRecordUi();
         } catch (e) {
           new Notice(`保存失败：${e instanceof Error ? e.message : String(e)}`);
+          return;
         }
+        if (!again || !isNew) { this.dismissRecordUi(); return; }
+        /* 再记一笔：留在当前浮层换一张新草稿——保留收支类型 / 日期 / 账户 / 账本，
+           其余清空，自动分类重新按时间窗预选 */
+        if (this.sheetDraft === draft) {
+          const fresh = this.blankDraft(draft.kind);
+          fresh.date = draft.date;
+          fresh.currency = draft.currency;
+          fresh.accountId = draft.accountId;
+          fresh.ledgerId = draft.ledgerId;
+          const meal = this.timeMealCategory();
+          if (meal) { fresh.categoryId = meal.categoryId; fresh.subId = meal.subId; }
+          this.catTouched = false;
+          this.sheetAdvOpen = false;
+          this.sheetDraft = fresh;
+          this.buildSheet(sheet, fresh, false);
+        } else {
+          this.dismissRecordUi();
+        }
+        new Notice("已记一笔");
       })();
-    });
+    };
+    if (isNew) {
+      const again = foot.createEl("button", { cls: "db-led-save db-led-save-again", attr: { type: "button" }, text: "再记一笔" });
+      again.addEventListener("click", () => submit(true));
+    }
+    const save = foot.createEl("button", { cls: "db-led-save", attr: { type: "button" }, text: isNew ? "记一笔" : "保存" });
+    save.addEventListener("click", () => submit(false));
     if (isInitial) amount.focus();
+  }
+
+  /** 保存前校验 + 组装记录；不通过时弹提示（缺金额时聚焦金额框）并返回 null */
+  private validateDraft(draft: Draft, amountEl?: HTMLInputElement): LedgerRecord | null {
+    const cfg = this.cfg;
+    const amt = parseFloat(draft.amount);
+    if (!isFinite(amt) || amt <= 0) { new Notice("请填写金额"); amountEl?.focus(); return null; }
+    if (draft.kind === "transfer") {
+      if (!draft.toAccountId) { new Notice("请选择转入账户"); return null; }
+      if (draft.toAccountId === draft.accountId) { new Notice("转入账户不能与转出账户相同"); return null; }
+    } else if (!draft.categoryId) { new Notice("请选择类别"); return null; }
+    const rate = parseFloat(draft.rate);
+    return {
+      id: draft.id ?? makeRecordId(),
+      date: draft.date || moment().format("YYYY-MM-DD"),
+      kind: draft.kind,
+      amount: round2(amt),
+      categoryId: draft.kind === "transfer" ? "" : draft.categoryId,
+      subId: draft.kind === "transfer" ? undefined : (draft.subId || undefined),
+      accountId: draft.accountId || (cfg.accounts[0]?.id ?? ""),
+      toAccountId: draft.kind === "transfer" ? draft.toAccountId : undefined,
+      ledgerId: draft.ledgerId || (cfg.ledgers[0]?.id ?? ""),
+      refund: round2(num(draft.refund)),
+      discount: round2(num(draft.discount)),
+      note: draft.note.trim(),
+      tags: draft.tags.split(/[,，]/).map(t => t.trim()).filter(Boolean),
+      reimbAccountId: draft.reimbAccountId || undefined,
+      reimbAmount: draft.reimbAccountId ? round2(num(draft.reimbAmount)) : num(draft.reimbAmount) ? round2(num(draft.reimbAmount)) : undefined,
+      reimbDetail: draft.reimbDetail.trim() || undefined,
+      advance: draft.kind === "expense" && draft.advance ? true : undefined,
+      currency: draft.currency || cfg.baseCurrency,
+      rate: isFinite(rate) && rate > 0 ? rate : undefined,
+      address: draft.address.trim(),
+      creator: draft.creator.trim() || cfg.username,
+      other: draft.other.trim(),
+      files: draft.files.split(/[,，]/).map(t => t.trim()).filter(Boolean),
+      createdAt: draft.createdAt,
+      clock: draft.clock || undefined,
+      importBatchId: draft.importBatchId,
+    };
+  }
+
+  /* ────────────────────────── 智能识别（一句话记账 / 自动分类） ────────────────────────── */
+
+  /** 取消一句话记账与金额匹配的防抖计时器（表单重建 / 销毁时调用） */
+  private clearQuickTimers(): void {
+    if (this.quickTimer !== null) { activeWindow.clearTimeout(this.quickTimer); this.quickTimer = null; }
+    if (this.amtTimer !== null) { activeWindow.clearTimeout(this.amtTimer); this.amtTimer = null; }
+  }
+
+  /**
+   * 时间窗自动预选分类（第一层）：6:00–10:00 → 早餐、11:30–14:00 → 午餐、16:00–20:00 → 晚餐。
+   * 按名称找「餐饮」类与其「早 / 午 / 晚」+ 餐 / 饭 / 点 的二级分类；
+   * 自定义配置找不到对应项就不预选（时间窗外也不预选）。
+   */
+  private timeMealCategory(): { categoryId: string; subId: string } | null {
+    const now = moment();
+    const h = now.hours() + now.minutes() / 60;
+    const want = h >= 6 && h < 10 ? "早" : h >= 11.5 && h < 14 ? "午" : h >= 16 && h < 20 ? "晚" : "";
+    if (!want) return null;
+    const cat = this.cfg.categories.find(c => c.kind === "expense" && (c.name.includes("餐") || c.name.includes("吃")));
+    if (!cat) return null;
+    const sub = cat.subs.find(s => s.name.includes(want) && /[餐饭点]/.test(s.name));
+    return { categoryId: cat.id, subId: sub?.id ?? "" };
+  }
+
+  /**
+   * 金额历史匹配（第二层）：输入金额且未手动选过分类时（时间预选不算手动），在最近
+   * RECENT_MATCH_SCAN 条记录里找相同金额（同币种、按实际支出口径）的最近一条，
+   * 套用其分类（含二级）并提示；已经是这个结果就不提示不重绘，避免连续输入反复打扰。
+   */
+  private autoMatchCategory(sheet: HTMLElement, draft: Draft): void {
+    if (!sheet.isConnected || this.catTouched || draft.id || draft.kind === "transfer") return;
+    const amt = parseFloat(draft.amount);
+    if (!isFinite(amt) || amt <= 0) return;
+    const target = round2(amt);
+    const cur = draft.currency || this.cfg.baseCurrency;
+    for (const r of this.store.records.slice(0, RECENT_MATCH_SCAN)) {
+      if (r.kind !== draft.kind) continue;
+      if ((r.currency || this.cfg.baseCurrency) !== cur) continue;
+      if (actualAmount(r) !== target) continue;
+      const cat = this.cfg.categories.find(c => c.id === r.categoryId);
+      if (!cat || cat.kind !== draft.kind) continue;
+      const sub = r.subId && cat.subs.some(s => s.id === r.subId) ? r.subId : "";
+      if (draft.categoryId === cat.id && (draft.subId || "") === sub) return;
+      draft.categoryId = cat.id;
+      draft.subId = sub;
+      const subName = sub ? ` · ${cat.subs.find(s => s.id === sub)?.name ?? ""}` : "";
+      new Notice(`已匹配最近一笔记录的类型「${cat.name}${subName}」，已选中`);
+      this.rebuildSheet(sheet, draft, "amount");
+      return;
+    }
+  }
+
+  /**
+   * 一句话记账解析 → 填表单。金额 / 日期 / 备注就地回填输入框（不打断输入）；
+   * 分类 / 账户 / 账本 / 币种变了才重绘表单（宫格与下拉是重绘出来的），重绘后焦点接回输入框。
+   */
+  private applyQuickParse(sheet: HTMLElement, draft: Draft, quick: HTMLInputElement): void {
+    const res = parseQuickEntry(quick.value, this.cfg, moment().format("YYYY-MM-DD"));
+    draft.smart = quick.value;
+    let structural = false;
+    if (res.kind && res.categoryId && res.kind !== draft.kind) {
+      draft.kind = res.kind;
+      draft.categoryId = "";
+      draft.subId = "";
+      if (res.kind !== "expense") draft.advance = false;
+      structural = true;
+    }
+    if (res.categoryId) {
+      draft.categoryId = res.categoryId;
+      draft.subId = res.subId ?? "";
+      /* 识别结果是用户亲手敲的意图，视同手动选择，之后金额匹配不再覆盖 */
+      this.catTouched = true;
+      structural = true;
+    }
+    if (res.accountId) { draft.accountId = res.accountId; structural = true; }
+    if (res.ledgerId) { draft.ledgerId = res.ledgerId; structural = true; }
+    if (res.currency && res.currency !== draft.currency) { draft.currency = res.currency; draft.rate = ""; structural = true; }
+    if (res.amount != null) draft.amount = res.amount;
+    if (res.date) draft.date = res.date;
+    draft.note = res.note;
+    const amtEl = sheet.querySelector<HTMLInputElement>(".db-led-amount");
+    if (amtEl && res.amount != null) amtEl.value = res.amount;
+    const dateEl = sheet.querySelector<HTMLInputElement>(".db-led-date");
+    if (dateEl && res.date) dateEl.value = res.date;
+    const noteEl = sheet.querySelector<HTMLTextAreaElement>(".db-led-textarea");
+    if (noteEl) noteEl.value = res.note;
+    if (structural) {
+      this.rebuildSheet(sheet, draft, "quick");
+      return;
+    }
+    /* 文本里没提分类时，输入的金额仍可触发金额历史匹配 */
+    if (res.amount != null) {
+      if (this.amtTimer !== null) activeWindow.clearTimeout(this.amtTimer);
+      this.amtTimer = activeWindow.setTimeout(() => {
+        this.amtTimer = null;
+        if (sheet.isConnected) this.autoMatchCategory(sheet, draft);
+      }, QUICK_PARSE_DEBOUNCE);
+    }
+  }
+
+  /**
+   * 重绘表单并把焦点 / 光标接回。接回目标优先看重绘前焦点实际落在哪里（智能框 / 金额框），
+   * 调用方传的 refocus 只是缺省——金额匹配重绘时若用户正打字在智能框，绝不能抢走焦点。
+   */
+  private rebuildSheet(sheet: HTMLElement, draft: Draft, refocus?: "quick" | "amount"): void {
+    const active = document.activeElement;
+    const cls = active instanceof HTMLElement ? String(active.className) : "";
+    if (cls.includes("db-led-quick-input")) {
+      refocus = "quick";
+      this.quickCaret = (active as HTMLInputElement).selectionStart ?? this.quickCaret;
+    } else if (cls.includes("db-led-amount")) {
+      refocus = "amount";
+    }
+    this.buildSheet(sheet, draft, false);
+    const sel = refocus === "quick" ? ".db-led-quick-input" : refocus === "amount" ? ".db-led-amount" : null;
+    if (!sel) return;
+    const el = sheet.querySelector<HTMLInputElement>(sel);
+    if (!el) return;
+    el.focus();
+    const pos = refocus === "quick" ? this.quickCaret : el.value.length;
+    try { el.setSelectionRange(pos, pos); } catch { /* 部分输入类型不支持选区，忽略 */ }
   }
 }

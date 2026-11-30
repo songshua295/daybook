@@ -7,14 +7,18 @@
  * 结构：顶栏（返回 / 标题 / ···）+ 对话列表（flex 撑满、内部滚动）+ 底部输入条。
  * 安卓返回键由 JournalView 的 popstate 哨兵揭开本页（与 Dashboard 同一套）。
  */
-import { App, EventRef, Menu, Modal, Notice, moment, setIcon } from "obsidian";
+import { App, Component, EventRef, Menu, Modal, Notice, moment, setIcon } from "obsidian";
 import type DaybookPlugin from "./main";
 import { AiStore, type AiWriteRecord } from "./aiStore";
 import { aiConfigProblem, chatComplete, resolveAiConfig, type AiChatMessage } from "./aiClient";
+import { renderMarkdown } from "./renderMarkdown";
 import {
   buildSystemPrompt, executeOps, executeQueries, loadAiDataContext, parseAiResponse, prepareOps, splitAiOps,
   type AiOp, type PreparedOp,
 } from "./aiActions";
+
+/** 一轮对话里最多执行几次只读查询；到上限后强制收尾回答 */
+const MAX_QUERY_ROUNDS = 3;
 
 /** 写入记录：最近 40 次，任选一条按写入前全文还原 */
 class AiWriteHistoryModal extends Modal {
@@ -104,6 +108,8 @@ export class AiChatPage {
   private resizeRef: EventRef | null = null;
   private focusHandler: (() => void) | null = null;
   private kbHandler: (() => void) | null = null;
+  /** 对话气泡里 Markdown 渲染的组件宿主（每次重建列表换新，避免旧渲染残留） */
+  private mdComponent: Component | null = null;
 
   constructor(
     private app: App,
@@ -132,6 +138,8 @@ export class AiChatPage {
 
   destroy(): void {
     this.destroyed = true;
+    this.mdComponent?.unload();
+    this.mdComponent = null;
     if (this.resizeRef) {
       this.app.workspace.offref(this.resizeRef);
       this.resizeRef = null;
@@ -301,6 +309,9 @@ export class AiChatPage {
   /* ══ 对话列表 ══ */
 
   private renderMessages(): void {
+    this.mdComponent?.unload();
+    this.mdComponent = new Component();
+    this.mdComponent.load();
     this.listEl.empty();
     this.pendingEl = null;
     const problem = aiConfigProblem(this.plugin.settings);
@@ -348,8 +359,34 @@ export class AiChatPage {
 
   private renderBubble(role: "user" | "assistant", content: string): HTMLElement {
     const msg = this.listEl.createDiv({ cls: `db-ai-msg is-${role}` });
-    msg.createDiv({ cls: "db-ai-text", text: content });
+    /* 问答都按 Markdown 渲染：表格、列表、代码块不再露出原始符号。
+       用户气泡只有一段短句时渲染结果与纯文本一致，不影响观感。 */
+    const body = msg.createDiv({ cls: "db-ai-text db-ai-md" });
+    if (!this.mdComponent) {
+      body.setText(content);
+      return msg;
+    }
+    void renderMarkdown(this.app, content, body, {
+      sourcePath: this.app.workspace.getActiveFile()?.path ?? "",
+      component: this.mdComponent,
+      lazyThreshold: 0,
+      onRendered: el => {
+        this.wrapTables(el);
+        this.scrollToBottom();
+      },
+    }).catch(() => body.setText(content));
     return msg;
+  }
+
+  /** 宽表格在气泡内横向滚动，不把整个对话列撑破 */
+  private wrapTables(el: HTMLElement): void {
+    el.querySelectorAll("table").forEach(t => {
+      if (t.parentElement?.classList.contains("db-ai-table")) return;
+      const wrap = el.ownerDocument.createElement("div");
+      wrap.className = "db-ai-table";
+      t.replaceWith(wrap);
+      wrap.appendChild(t);
+    });
   }
 
   private appendTransient(content: string, kind: "loading" | "error" | "system"): HTMLElement {
@@ -493,34 +530,55 @@ export class AiChatPage {
         .map(m => ({ role: m.role, content: m.content }));
       // Anthropic 要求对话以 user 开头：截断后若首条是 assistant 就丢掉
       while (history.length && history[0].role === "assistant") history.shift();
-      const raw = await chatComplete(this.plugin.settings, [
+      const messages: AiChatMessage[] = [
         { role: "system", content: buildSystemPrompt(ctx) },
         ...history,
-      ]);
+      ];
+      let raw = await chatComplete(this.plugin.settings, messages);
       if (this.destroyed) return;
-      const parsed = parseAiResponse(raw);
+      let parsed = parseAiResponse(raw);
       let reply = parsed.reply;
-      let ops = parsed.ops;
-      const first = splitAiOps(ops);
-      if (first.queries.length) {
-        // 只读查询立即执行，把结果回传给模型组织答案；写入仍走确认
-        setLoadingText("正在查询数据…");
-        const queryText = await executeQueries(this.app, this.plugin.settings, ctx, first.queries);
+      let writes = splitAiOps(parsed.ops).writes;
+      let queries = splitAiOps(parsed.ops).queries;
+
+      /* 查询可以多轮：模型先查一轮、看完结果再决定要不要继续查；写入始终等确认。
+         轮数设上限，避免模型反复查询烧钱 / 撑爆上下文；到上限后强制收尾回答。 */
+      let rounds = 0;
+      while (queries.length && rounds < MAX_QUERY_ROUNDS) {
+        rounds++;
+        setLoadingText(rounds === 1 ? "正在查询数据…" : "正在继续查询…");
+        const queryText = await executeQueries(this.app, this.plugin.settings, ctx, queries);
         if (this.destroyed) return;
-        const raw2 = await chatComplete(this.plugin.settings, [
-          { role: "system", content: buildSystemPrompt(ctx) },
-          ...history,
-          { role: "assistant", content: raw },
-          {
-            role: "user",
-            content: `以下是只读查询结果，请据此回答用户；如果需要记录，照常返回待写入动作。\n\n${queryText}`,
-          },
-        ]);
+        messages.push({ role: "assistant", content: raw });
+        messages.push({
+          role: "user",
+          content: `以下是只读查询结果，请据此回答用户；如果还缺数据可以继续查询，需要记录就照常返回待写入动作。\n\n${queryText}`,
+        });
+        raw = await chatComplete(this.plugin.settings, messages);
         if (this.destroyed) return;
-        const parsed2 = parseAiResponse(raw2);
-        reply = parsed2.reply || reply;
-        ops = mergeWriteOps(first.writes, splitAiOps(parsed2.ops).writes);
+        parsed = parseAiResponse(raw);
+        reply = parsed.reply || reply;
+        const split = splitAiOps(parsed.ops);
+        writes = mergeWriteOps(writes, split.writes);
+        queries = split.queries;
       }
+      if (queries.length) {
+        // 达到轮数上限：把最后一批查询结果交给模型，要求直接回答
+        setLoadingText("正在收尾…");
+        const queryText = await executeQueries(this.app, this.plugin.settings, ctx, queries);
+        if (this.destroyed) return;
+        messages.push({ role: "assistant", content: raw });
+        messages.push({
+          role: "user",
+          content: `查询次数已达上限，这是最后一批结果。请直接回答用户，不要再返回查询动作。\n\n${queryText}`,
+        });
+        raw = await chatComplete(this.plugin.settings, messages);
+        if (this.destroyed) return;
+        const parsedLast = parseAiResponse(raw);
+        reply = parsedLast.reply || reply;
+        writes = mergeWriteOps(writes, splitAiOps(parsedLast.ops).writes);
+      }
+      const ops = writes;
       await this.store.pushMessage("assistant", reply);
       this.renderMessages();
       this.scrollToBottom();

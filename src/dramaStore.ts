@@ -59,7 +59,7 @@ export const DRAMA_CATEGORIES = ["电视剧", "动漫", "电影", "综艺", "纪
  */
 export type DramaFieldKey =
   | "cover" | "status" | "originalName" | "category" | "tags"
-  | "episodes" | "progress" | "dates" | "next" | "douban";
+  | "episodes" | "progress" | "dates" | "next" | "douban" | "note";
 
 export const DRAMA_FIELDS: { key: DramaFieldKey; label: string; hint: string }[] = [
   { key: "cover", label: "封面", hint: "卡片左侧 2:3 相框" },
@@ -72,6 +72,7 @@ export const DRAMA_FIELDS: { key: DramaFieldKey; label: string; hint: string }[]
   { key: "dates", label: "时间行", hint: "添加于 / 看完于" },
   { key: "next", label: "下一集按钮", hint: "跳转播放链接" },
   { key: "douban", label: "豆瓣按钮", hint: "打开条目页链接" },
+  { key: "note", label: "备注", hint: "卡片上的备注行（看点 / 资源 / 感想）" },
 ];
 
 /** 读某个字段的显隐（未设置 = 显示） */
@@ -95,6 +96,7 @@ export interface DramaShow {
   episodes: number;          // 计数（已看集数）
   nextEpisodeUrl: string;    // 下一集直达（链接，可空）
   doubanUrl: string;         // 豆瓣条目页链接（只存链接，全部手填）
+  note: string;              // 备注（自由文本，可多行，可空）
   finishedAt: string;        // 看完时间 YYYY-MM-DD（可空）
   createdAt: number;         // 创建时间
   updatedAt: number;         // 最后改动时间（含「加一集」）
@@ -120,6 +122,7 @@ export function newDramaShow(): DramaShow {
     episodes: 0,
     nextEpisodeUrl: "",
     doubanUrl: "",
+    note: "",
     finishedAt: "",
     createdAt: now,
     updatedAt: now,
@@ -161,6 +164,7 @@ function normalizeShow(raw: Partial<DramaShow> | null): DramaShow | null {
     episodes: asNum(raw.episodes),
     nextEpisodeUrl: String(raw.nextEpisodeUrl ?? ""),
     doubanUrl: String(raw.doubanUrl ?? ""),
+    note: String(raw.note ?? "").replace(/\r\n?/g, "\n"),
     finishedAt: /^\d{4}-\d{2}-\d{2}$/.test(String(raw.finishedAt ?? "")) ? String(raw.finishedAt) : "",
     createdAt: asNum(raw.createdAt) || now,
     updatedAt: asNum(raw.updatedAt) || now,
@@ -229,6 +233,16 @@ function serializeShowSection(s: DramaShow, extras: string[]): string[] {
   put("总集数", String(s.totalEpisodes));
   if (s.doubanUrl) put("豆瓣", s.doubanUrl);
   if (s.nextEpisodeUrl) put("下一集", s.nextEpisodeUrl);
+  /* 备注：单行写成键值行；多行写成缩进块（同封面），空行原样保留 */
+  if (s.note.trim()) {
+    const noteLines = s.note.replace(/\r\n?/g, "\n").split("\n");
+    while (noteLines.length && !noteLines[noteLines.length - 1].trim()) noteLines.pop();
+    if (noteLines.length === 1) put("备注", noteLines[0].trim());
+    else {
+      lines.push("- 备注:");
+      noteLines.forEach(l => lines.push(`\t- ${l}`));
+    }
+  }
   const covers = coverList(s);
   if (covers.length) {
     lines.push("- 封面:");
@@ -258,13 +272,17 @@ export function serializeShows(shows: DramaShow[], extrasById: Map<string, strin
 export function parseShowsMd(text: string): { shows: DramaShow[]; extras: Map<string, string[]> } {
   const shows: DramaShow[] = [];
   const extras = new Map<string, string[]>();
-  type Draft = { raw: Record<string, unknown>; covers: string[]; other: string[]; inCovers: boolean };
+  type Draft = { raw: Record<string, unknown>; covers: string[]; noteLines: string[]; other: string[]; inCovers: boolean; inNote: boolean };
   let cur: Draft | null = null;
 
   const flush = () => {
     if (!cur) return;
     const raw = { ...cur.raw } as Partial<DramaShow>;
     if (cur.covers.length) raw.covers = cur.covers;
+    /* 备注逐行拼回；先掐掉尾随空行，仍有内容才写 */
+    const noteLines = [...cur.noteLines];
+    while (noteLines.length && !noteLines[noteLines.length - 1].trim()) noteLines.pop();
+    if (noteLines.length) raw.note = noteLines.join("\n");
     const clean = normalizeShow(raw);
     if (clean) {
       shows.push(clean);
@@ -279,14 +297,15 @@ export function parseShowsMd(text: string): { shows: DramaShow[]; extras: Map<st
   for (const rawLine of text.split(/\r?\n/)) {
     if (/^## /.test(rawLine)) {
       flush();
-      cur = { raw: { title: rawLine.slice(3).trim() }, covers: [], other: [], inCovers: false };
+      cur = { raw: { title: rawLine.slice(3).trim() }, covers: [], noteLines: [], other: [], inCovers: false, inNote: false };
       continue;
     }
     if (!cur) continue; // 文件头（# 追剧 等）忽略
     if (/^[ \t]+- /.test(rawLine)) {
-      // 缩进子项：仅在「封面」语境下收作封面，其余原样保留
+      // 缩进子项：封面语境收作封面，备注语境逐行收（允许空行），其余原样保留
       const val = rawLine.replace(/^[ \t]+- */, "").trim();
       if (cur.inCovers && val) cur.covers.push(val);
+      else if (cur.inNote) cur.noteLines.push(val);
       else cur.other.push(rawLine);
       continue;
     }
@@ -295,6 +314,7 @@ export function parseShowsMd(text: string): { shows: DramaShow[]; extras: Map<st
       const key = m[1].trim();
       const val = m[2].trim();
       cur.inCovers = false;
+      cur.inNote = false;
       switch (key) {
         case "编号": cur.raw.id = val; break;
         case "剧名": if (val) cur.raw.title = val; break;
@@ -306,6 +326,10 @@ export function parseShowsMd(text: string): { shows: DramaShow[]; extras: Map<st
         case "总集数": cur.raw.totalEpisodes = val; break;
         case "豆瓣": cur.raw.doubanUrl = val; break;
         case "下一集": cur.raw.nextEpisodeUrl = val; break;
+        case "备注":
+          cur.inNote = true;
+          if (val) cur.noteLines.push(val); // 行内单行写法也收
+          break;
         case "封面":
           cur.inCovers = true;
           if (val) cur.covers.push(val); // 行内单封面写法也收

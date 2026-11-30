@@ -13,13 +13,14 @@ import { ConfirmModal } from "./TodayPanel";
 import type { LedgerImportBatch, LedgerKind, LedgerRecord } from "./ledgerStore";
 import {
   BILL_FIELDS, BILL_SOURCES, EXPORT_COLUMNS, EXPORT_PRESETS, autoTarget, buildColumnMap, buildExportCsv,
-  detectSheets, ensureValueMaps, existingSignatures, extractRows, fieldLabel, planImport, readBillFile,
+  detectSheets, ensureValueMaps, existingSignatures, extractRows, fieldLabel, noteExtraColumns, planImport, readBillFile,
   unassignedColumns, valueCounts,
 } from "./ledgerBillIO";
 import type { BillField, BillSheet, ColumnMap, DetectResult, ImportPlan, ParsedBillRow, ValueMaps } from "./ledgerBillIO";
 import type { LedgerConfig, LedgerStore } from "./ledgerStore";
 import type DaybookPlugin from "./main";
 import { scrollPageToTop } from "./pageScroll";
+import { createSubBackBtn } from "./subPageTopbar";
 
 type IoStep = "menu" | "file" | "detect" | "columns" | "values" | "preview" | "imported" | "export" | "batches";
 
@@ -59,6 +60,7 @@ export class LedgerDataPage {
   private busy = false;
   private previewLimit = 150;
   private statSelEl: HTMLElement | null = null;
+  private importCountEl: HTMLElement | null = null;
 
   /* 导入选项 */
   private ledgerId = "";
@@ -112,11 +114,8 @@ export class LedgerDataPage {
 
     const head = host.createDiv({ cls: "db-led-subhead" });
     const atTop = this.step === "menu";
-    const back = head.createEl("button", { cls: "db-led-back", attr: { type: "button", "aria-label": atTop ? "返回设置" : "上一步" } });
-    setIcon(back.createSpan({ cls: "db-led-back-icon" }), "chevron-left");
-    back.createSpan({ text: atTop ? "返回" : "上一步" });
-    back.addEventListener("click", () => this.handleBack());
-    head.createSpan({ cls: "db-led-subhead-title", text: STEP_TITLES[this.step] });
+    createSubBackBtn(head, atTop ? "返回设置" : "上一步", () => this.handleBack());
+    head.createSpan({ cls: "db-sub-head-title", text: STEP_TITLES[this.step] });
     if (this.busy) head.createSpan({ cls: "db-led-subhead-tip", text: "处理中…" });
 
     const body = host.createDiv({ cls: "db-led-body" });
@@ -265,16 +264,16 @@ export class LedgerDataPage {
       return;
     }
     this.sheets = sheets;
-    this.go("detect");
     this.detectAndPrepare();
+    this.go("detect");
   }
 
   /* ────────────────────────── 2. 识别来源 ────────────────────────── */
 
   /** 从「选择文件」回到识别步骤：重新按当前文件识别一次 */
   private parseAndDetect(): void {
-    this.go("detect");
     this.detectAndPrepare();
+    this.go("detect");
   }
 
   private detectAndPrepare(): void {
@@ -308,14 +307,12 @@ export class LedgerDataPage {
   private renderDetect(body: HTMLElement): void {
     const sh = this.currentSheet();
     if (!sh) { this.note(body, "文件里没有可识别的工作表"); return; }
-    const best = this.detects.filter(d => d.sheetIndex === this.sheetIndex);
-    const top = best.find(d => d.key === this.sourceKey) ?? best[0];
+    const top = this.detects.find(d => d.sheetIndex === this.sheetIndex && d.key === this.sourceKey);
     const card = body.createDiv({ cls: "db-led-card" });
-    card.createDiv({ cls: "db-led-card-title", text: "自动识别结果" });
     const big = card.createDiv({ cls: "db-led-io-detect" });
     big.createSpan({ cls: "db-led-io-detect-name", text: this.currentSource().label });
     const conf = top ? Math.max(0, Math.min(100, Math.round((top.score / Math.max(1, top.maxScore)) * 100))) : 0;
-    big.createSpan({ cls: `db-led-io-detect-conf${conf >= 70 ? " is-good" : conf >= 40 ? " is-mid" : ""}`, text: `置信度 ${conf}%` });
+    if (top) big.createSpan({ cls: `db-led-io-detect-conf${conf >= 70 ? " is-good" : conf >= 40 ? " is-mid" : ""}`, text: `置信度 ${conf}%` });
     if (top && top.required.length) {
       card.createDiv({ cls: "db-led-io-miss", text: `必要字段还没找到列：${top.required.map(fieldLabel).join("、")}，请在下一步手动指定。` });
     }
@@ -325,12 +322,12 @@ export class LedgerDataPage {
     const srcSel = row.createEl("select", { cls: "db-led-select", attr: { "aria-label": "账单来源" } });
     BILL_SOURCES.forEach(s => srcSel.createEl("option", { value: s.key, text: s.key === this.sourceKey ? `${s.label}（当前）` : s.label }));
     srcSel.value = this.sourceKey;
-    srcSel.addEventListener("change", () => { this.sourceKey = srcSel.value; this.rebuildMapping(); this.render(); });
+    srcSel.addEventListener("change", () => { this.sourceKey = srcSel.value; this.rebuildMapping(true); this.render(); });
     if (this.sheets.length > 1) {
       const sheetSel = row.createEl("select", { cls: "db-led-select", attr: { "aria-label": "工作表" } });
       this.sheets.forEach((s, i) => sheetSel.createEl("option", { value: String(i), text: `工作表：${s.name || "第" + (i + 1) + "个"}（${s.rows.length} 行）` }));
       sheetSel.value = String(this.sheetIndex);
-      sheetSel.addEventListener("change", () => { this.sheetIndex = Number(sheetSel.value); this.rebuildMapping(); this.render(); });
+      sheetSel.addEventListener("change", () => { this.sheetIndex = Number(sheetSel.value); this.rebuildMapping(true); this.render(); });
     }
 
     const hcard = body.createDiv({ cls: "db-led-card" });
@@ -342,14 +339,21 @@ export class LedgerDataPage {
       void c;
     });
 
-    const sum = this.rows.filter(r => !r.error);
-    this.note(body, `按当前映射可解析 ${sum.length} / ${this.rows.length} 行；不确定的列可以在「字段映射」里逐列改。`);
+    const ok = this.rows.filter(r => !r.error);
+    const inc = ok.filter(r => r.kind === "income").length;
+    const exp = ok.filter(r => r.kind === "expense").length;
+    const trf = ok.filter(r => r.kind === "transfer").length;
+    const skip = this.rows.filter(r => r.error && r.ignored).length;
+    const bad = this.rows.filter(r => r.error && !r.ignored).length;
+    this.note(body, `收入 ${inc} 条 · 支出 ${exp} 条 · 转账 ${trf} 条 · 不计收支 ${skip} 条 · 无法解析 ${bad} 条；不确定的列可以在「字段映射」里逐列改。`);
     this.footNav(body, "下一步：字段映射", () => this.go("columns"));
   }
 
   private usedColumns(): number[] {
     const out: number[] = [];
     (Object.keys(this.colMap) as BillField[]).forEach(f => { const v = this.colMap[f]; if (v != null) out.push(v); });
+    const sh = this.currentSheet();
+    if (sh) noteExtraColumns(sh, this.colMap, this.currentSource()).forEach(i => { if (out.indexOf(i) < 0) out.push(i); });
     return out;
   }
 
@@ -382,7 +386,7 @@ export class LedgerDataPage {
       grp.forEach(f => this.mapRow(card, f));
     });
 
-    const left = unassignedColumns(sh, this.colMap);
+    const left = unassignedColumns(sh, this.colMap, noteExtraColumns(sh, this.colMap, this.currentSource()));
     const card = body.createDiv({ cls: "db-led-card" });
     card.createDiv({ cls: "db-led-card-title", text: left.length ? `文件里还没用到的列（${left.length} 列）` : "所有列都已安排" });
     if (!left.length) this.note(card, "确认无误后进入下一步。");
@@ -580,6 +584,12 @@ export class LedgerDataPage {
     chip("仅有效", () => { this.sel = rows.map(r => !r.error); this.render(); });
     chip("取消重复", () => { this.sel = this.sel.map((v, i) => v && !rows[i].dup); this.render(); });
 
+    /* 导入按钮放最上面：长列表里不用先滑到底 */
+    const act = body.createDiv({ cls: "db-led-card db-led-io-act" });
+    const cta = act.createEl("button", { cls: "db-led-cta", attr: { type: "button" } });
+    this.importCountEl = cta.createSpan({ text: `导入选中的 ${this.countSel()} 条` });
+    cta.addEventListener("click", () => void this.commit());
+
     const card = body.createDiv({ cls: "db-led-card db-led-io-list" });
     const shown = Math.min(this.previewLimit, rows.length);
     for (let i = 0; i < shown; i++) this.previewRow(card, i);
@@ -588,7 +598,6 @@ export class LedgerDataPage {
       more.addEventListener("click", () => { this.previewLimit += 300; this.render(); });
     }
 
-    this.primaryBtn(body, `导入选中的 ${this.countSel()} 条`, () => void this.commit());
     this.note(body, "导入后会生成一条「导入记录」台账，可按批次整批撤销；撤销只删这批记录，不会删这次顺手新建的分类和账户。");
     const back = body.createEl("button", { cls: "db-led-btn-ghost db-led-io-back", attr: { type: "button" }, text: "上一步：分类与账户" });
     back.addEventListener("click", () => this.handleBack());
@@ -603,6 +612,7 @@ export class LedgerDataPage {
     cb.addEventListener("change", () => {
       this.sel[i] = cb.checked;
       this.statSelEl?.setText(`已选 ${this.countSel()}`);
+      this.importCountEl?.setText(`导入选中的 ${this.countSel()} 条`);
     });
     const mid = row.createDiv({ cls: "db-led-io-mid" });
     const t = moment(r.date, "YYYY-MM-DD");

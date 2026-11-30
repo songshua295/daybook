@@ -13,6 +13,7 @@ import { ConfirmModal } from "./TodayPanel";
 import { LedgerCategory, LedgerStore } from "./ledgerStore";
 import { allCategoryIconGroups, guessCategoryIcon, isKnownCategoryIcon, renderCategoryIcon } from "./categoryIcons";
 import { NotionSelect } from "./notionSelect";
+import { createSubBackBtn } from "./subPageTopbar";
 
 const uid = () => `l${Date.now().toString(36)}${Math.floor(Math.random() * 1e4).toString(36)}`;
 
@@ -437,11 +438,8 @@ export class CategoryManager {
 
     if (this.opts.onBack) {
       const head = root.createDiv({ cls: "db-led-subhead" });
-      const back = head.createEl("button", { cls: "db-led-back", attr: { type: "button", "aria-label": "返回记一笔" } });
-      setIcon(back.createSpan({ cls: "db-led-back-icon" }), "chevron-left");
-      back.createSpan({ text: "返回" });
-      back.addEventListener("click", () => this.opts.onBack?.());
-      head.createSpan({ cls: "db-led-subhead-title", text: "分类管理" });
+      createSubBackBtn(head, "返回记一笔", () => this.opts.onBack?.());
+      head.createSpan({ cls: "db-sub-head-title", text: "分类管理" });
     }
 
     const tabs = root.createDiv({ cls: "db-led-seg is-tabs" });

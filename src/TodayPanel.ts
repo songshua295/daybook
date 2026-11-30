@@ -7,7 +7,6 @@
  */
 
 import {
-  MarkdownView,
   Menu,
   Modal,
   Notice,
@@ -26,6 +25,7 @@ import {
   insertLineAfter,
   replaceLineRange,
   removeLineRange,
+  revealEntryInFile,
 } from "./fileManager";
 import {
   readAllJournalEntries,
@@ -48,8 +48,10 @@ import {
   extractInlineTags,
   stripInlineTags,
 } from "./fileReader";
-import { getAllSections, type SectionConfig, type PlanGroupBy } from "./settings";
-import { isFilterActive, matchEntry, planDone, type SectionFilter } from "./filters";
+import { getAllSections, habitsEnabled, type SectionConfig, type PlanGroupBy } from "./settings";
+import { isFilterActive, matchEntry, matchHabit, planDone, emptyFilter, type SectionFilter } from "./filters";
+import { loadHabits, type HabitConfig, type HabitData } from "./habitManager";
+import { renderHabitGroupCard } from "./habitCard";
 import { openDateSelect } from "./dateSelect";
 import { openTaskDetail } from "./taskDetail";
 import { collectPlanTasks, collectAllPlanTasks, groupPlanTasks, childTodosOfParent, planTaskDone, sortPlanTasks, type PlanGroupMode, type PlanTaskGroup } from "./planOverview";
@@ -200,6 +202,27 @@ export class TodayPanel {
     }
     if (seq !== this.refreshSeq || !this.listEl.isConnected) return;
 
+    // 打卡子功能（打卡已并入计划章节）：计划章节并行加载习惯数据，
+    // 总开关关闭或读取失败时为空列表，列表顶部不渲染打卡组
+    let habitData: HabitData[] = [];
+    if (section?.type === "plans" && habitsEnabled(this.plugin.settings)) {
+      try {
+        habitData = await loadHabits(app, this.plugin.settings);
+        if (seq !== this.refreshSeq || !this.listEl.isConnected) return;
+      } catch (e) {
+        console.warn("Daybook: 习惯数据读取失败", e);
+      }
+    }
+    // 打卡按习惯语义套用同一份筛选条件：关键词 / 日期（期间有打卡）/ 归档态 / 今日打卡态 / 今天该做
+    const habitFilter: SectionFilter = {
+      ...(filter ?? emptyFilter()),
+      status: filter?.status === "archived" ? "archived" : "active",
+    };
+    const rowsOf = (id: string) => habitData.find(d => d.config.id === id)?.rows ?? [];
+    const habitList = habitData
+      .map(d => d.config)
+      .filter(h => matchHabit(h, rowsOf(h.id), habitFilter, today));
+
     // 异步读取前先铺骨架屏（仅列表为空的首屏，避免刷新已有内容时闪烁）
     if (this.listEl.children.length === 0) {
       this.listEl.empty();
@@ -215,7 +238,7 @@ export class TodayPanel {
     // ── 计划 · 按截止日 / 优先级 / 标签分组：滴答清单式，同组任务合并进一张卡片 ──
     // 筛选态下同样生效：按筛选命中的任务分组
     if (planGroupBy && planGroupBy !== "created" && section) {
-      this.renderGroupedPlans(section, allPlanEntries, PLAN_GROUP_MODE[planGroupBy], today, filtering);
+      this.renderGroupedPlans(section, allPlanEntries, PLAN_GROUP_MODE[planGroupBy], today, filtering, habitData, habitList);
       return;
     }
 
@@ -250,19 +273,22 @@ export class TodayPanel {
       const shown = flatGroups.reduce((n, g) => n + g.tasks.length, 0);
 
       this.listEl.empty();
-      this.container.toggleClass("is-empty", all.length === 0);
+      this.container.toggleClass("is-empty", all.length === 0 && habitList.length === 0);
       this.setHead("全部任务", shown);
-      if (this.headEl) this.headEl.toggleClass("is-hidden", all.length === 0);
-      this.onResult?.(shown, flatGroups.length, false);
+      if (this.headEl) this.headEl.toggleClass("is-hidden", all.length === 0 && habitList.length === 0);
+      // 筛选面板的结果计数含打卡命中；标题徽标仍只算任务
+      this.onResult?.(shown + habitList.length, flatGroups.length, false);
 
-      if (all.length === 0) {
+      if (all.length === 0 && habitList.length === 0) {
         this.listEl.createDiv({ cls: "db-today-empty", text: "还没有任务，在上方添加一条吧～" });
         return;
       }
-      if (shown === 0) {
+      if (shown === 0 && habitList.length === 0) {
         this.listEl.createDiv({ cls: "db-today-empty", text: "任务都完成了，点右上角「···」里的「显示已完成」可以回看。" });
         return;
       }
+      // 打卡组恒在最上面（高于 📌 置顶），不受分组/排序影响
+      this.renderHabitGroup(section.id, habitData, habitList);
       this.renderPlanGroupCards(flatGroups, section.id);
       return;
     }
@@ -272,17 +298,18 @@ export class TodayPanel {
       entries = entries.filter(e => e.renderType !== "plans" || !planDone(e.todos));
     }
 
+    const hitTotal = entries.length + habitList.length;
     this.listEl.empty();
-    this.container.toggleClass("is-empty", entries.length === 0);
-    this.setHead(filtering ? "筛选结果" : memoStream ? "全部闪念" : "今日记录", entries.length);
+    this.container.toggleClass("is-empty", hitTotal === 0);
+    this.setHead(filtering ? "筛选结果" : memoStream ? "全部闪念" : "今日记录", hitTotal);
     // 无筛选且当天没记录时不显示标题行；筛选态即使 0 条也保留，便于看清结果。
-    // 宿主被视图整体隐藏时（习惯章节）不接管标题显隐，避免互相打架。
+    // 宿主被视图整体隐藏时（记账/追剧章节）不接管标题显隐，避免互相打架。
     if (!this.container.hasClass("is-hidden")) {
-      this.headEl?.toggleClass("is-hidden", entries.length === 0 && !filtering);
+      this.headEl?.toggleClass("is-hidden", hitTotal === 0 && !filtering);
     }
-    this.onResult?.(entries.length, new Set(entries.map(e => e.date)).size, filtering);
+    this.onResult?.(hitTotal, new Set(entries.map(e => e.date)).size, filtering);
 
-    if (entries.length === 0) {
+    if (hitTotal === 0) {
       this.listEl.createDiv({
         cls: "db-today-empty",
         text: filtering
@@ -293,6 +320,8 @@ export class TodayPanel {
       });
       return;
     }
+    // 打卡组恒在最上面（计划章节筛选态；habitList 仅计划章节非空）
+    this.renderHabitGroup(sectionId, habitData, habitList);
     if (!filtering && !memoStream) {
       // 默认视图：一次渲染全部（今日范围小）。
       // 置顶恒在最上、已归档恒垫底，与「新→旧 / 旧→新」设置无关；
@@ -403,25 +432,29 @@ export class TodayPanel {
    * 计划分组视图（截止日 / 优先级 / 标签）：任务跨条目聚合成组，每组一张卡片。
    * 组内次序取自视图偏好的排序键；「隐藏已完成」时整块勾完的任务不进组。
    * 勾选走级联写回原文件，完成后按当前显隐设置决定要不要立刻消失。
+   * 打卡组（habitList 命中项）恒渲染在所有分组之前，不受分组/排序影响。
    */
   private renderGroupedPlans(
     section: SectionConfig,
     allEntries: JournalEntry[],
     mode: PlanGroupMode,
     today: string,
-    filtering = false
+    filtering = false,
+    habitData: HabitData[] = [],
+    habitList: HabitConfig[] = []
   ) {
     const view = this.planView;
     const tasks = view.planShowDone ? collectAllPlanTasks(allEntries) : collectPlanTasks(allEntries);
     const groups = groupPlanTasks(tasks, mode, today, view.planSortBy);
 
     this.listEl.empty();
-    this.container.toggleClass("is-empty", allEntries.length === 0);
+    this.container.toggleClass("is-empty", allEntries.length === 0 && habitList.length === 0);
     this.setHead(view.planShowDone ? "全部任务" : "未完成任务", tasks.length);
-    this.headEl?.toggleClass("is-hidden", tasks.length === 0);
-    this.onResult?.(tasks.length, 0, filtering);
+    this.headEl?.toggleClass("is-hidden", tasks.length === 0 && habitList.length === 0);
+    // 筛选面板的结果计数含打卡命中
+    this.onResult?.(tasks.length + habitList.length, 0, filtering);
 
-    if (tasks.length === 0) {
+    if (tasks.length === 0 && habitList.length === 0) {
       this.listEl.createDiv({
         cls: "db-today-empty",
         text: allEntries.length > 0
@@ -433,7 +466,23 @@ export class TodayPanel {
       return;
     }
 
+    this.renderHabitGroup(section.id, habitData, habitList);
     this.renderPlanGroupCards(groups, section.id);
+  }
+
+  /** 「打卡」组卡（恒在任务列表最上面，归档习惯不在此列）：有命中习惯才渲染 */
+  private renderHabitGroup(sectionId: string, habitData: HabitData[], habits: HabitConfig[]): void {
+    if (habits.length === 0) return;
+    renderHabitGroupCard(this.listEl, {
+      app: this.plugin.app,
+      plugin: this.plugin,
+      today: moment().format("YYYY-MM-DD"),
+      data: habitData,
+      habits,
+      onRefresh: () => void this.refresh(sectionId),
+      confirm: (title, message, confirmText, onConfirm) =>
+        new ConfirmModal(this.plugin.app, title, message, confirmText, onConfirm).open(),
+    });
   }
 
   /** 分组卡片列表：每组一张卡（组标题 + 计数 + 任务行）；平铺与优先级/截止日/标签分组共用 */
@@ -971,28 +1020,9 @@ export class TodayPanel {
     }
   }
 
-  /** 原文：打开来源日记文件并定位滚动到该记录所在行 */
+  /** 原文：打开来源日记文件并定位滚动到该记录所在行（与任务详情页「原文」共用） */
   private async revealEntryInFile(entry: JournalEntry) {
-    const file = this.plugin.app.vault.getAbstractFileByPath(entry.filePath);
-    if (!(file instanceof TFile)) {
-      new Notice("日记文件不存在");
-      return;
-    }
-    const leaf = this.plugin.app.workspace.getLeaf("tab");
-    await leaf.openFile(file);
-    if (leaf.view instanceof MarkdownView) {
-      const editor = leaf.view.editor;
-      const lineCount = editor.lineCount();
-      const line = Math.min(entry.rawLineIndex ?? 0, lineCount - 1);
-      editor.setCursor({ line, ch: 0 });
-      editor.scrollIntoView(
-        {
-          from: { line, ch: 0 },
-          to: { line: Math.min(entry.endLineIndex ?? line, lineCount - 1), ch: 0 },
-        },
-        true
-      );
-    }
+    await revealEntryInFile(this.plugin.app, entry);
   }
 
   /** 打开任务详情页（TickTick 风格全屏页：勾选 / 截止日 / 标题 / 子任务 / 描述 / 标签图片录音） */

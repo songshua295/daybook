@@ -2,7 +2,8 @@
  * taskDetail.ts — 任务详情页（TickTick 风格全屏页）
  *
  * 由计划列表 / 卡片点击任务文字、或操作菜单「编辑」打开。
- * 顶栏：左上「⌄ 关闭」· 中「所属清单」· 右上「更多」→ 弹层（置顶 / 放弃 / 删除 + 添加子任务 / 复制链接）。
+ * 顶栏：左上「⌄ 关闭」· 中「所属清单」· 右上「更多」→ 弹层（置顶 / 放弃 / 原文 / 删除 + 添加子任务 / 复制链接）。
+ * 原文：新标签页打开来源日记文件并定位到本任务所在段落（与记录菜单「原文」共用 revealEntryInFile）。
  * 正文：① 勾选框 + 截止日期（三态：正常 / 未设日期显示日历 / 逾期红色） ② 标题 ③ 子任务（拖拽排序）
  *      ④ 描述（实时编辑器，位于子任务下方）。底栏左下：标签 / 图片 / 录音。
  *
@@ -14,6 +15,7 @@ import { makeActivatable } from "./JournalView";
 import type DaybookPlugin from "./main";
 import { createLiveEditor, type LiveEditor } from "./liveEditor";
 import { openDateSelect } from "./dateSelect";
+import { revealEntryInFile } from "./fileManager";
 import {
   genBlockId,
   isTodoOverdue,
@@ -129,18 +131,18 @@ export class TaskDetailModal extends Modal {
     contentEl.empty();
     contentEl.addClass("db-task-detail");
 
-    // ── 顶栏：左上「⌄ 关闭」· 中「所属清单」· 右上「更多」 ──
-    const head = contentEl.createDiv({ cls: "db-td-head" });
+    // ── 顶栏（db-sub-* 为任务详情 / 习惯打卡详情 / 记账编辑 / 追剧编辑共用）：左上「⌄ 关闭」· 中「所属清单」· 右上「更多」 ──
+    const head = contentEl.createDiv({ cls: "db-sub-head" });
     const closeBtn = head.createDiv({
-      cls: "db-td-head-btn db-td-close",
+      cls: "db-sub-head-btn db-td-close",
       attr: { role: "button", tabindex: "0", "aria-label": "关闭", title: "关闭" },
     });
     setIcon(closeBtn, "chevron-down");
     closeBtn.addEventListener("click", () => this.close());
-    head.createDiv({ cls: "db-td-head-title", text: this.entry.sectionLabel || "任务" });
+    head.createDiv({ cls: "db-sub-head-title", text: this.entry.sectionLabel || "任务" });
 
     const moreBtn = head.createDiv({
-      cls: "db-td-head-btn db-td-more",
+      cls: "db-sub-head-btn db-td-more",
       attr: { role: "button", tabindex: "0", "aria-label": "更多", title: "更多" },
     });
     setIcon(moreBtn, "more-vertical");
@@ -153,6 +155,12 @@ export class TaskDetailModal extends Modal {
     const iconRow = this.sheet.createDiv({ cls: "db-td-sheet-icons" });
     this.sheetIcon(iconRow, "pin", "置顶", "td-pin", () => { this.toggleStateTag("pinned"); this.closeSheet(); });
     this.sheetIcon(iconRow, ["circle-slash", "circle-off", "x"], "放弃", "td-abandon", () => { this.toggleStateTag("abandoned"); this.closeSheet(); });
+    this.sheetIcon(iconRow, "file-text", "原文", "td-reveal", () => {
+      // 关掉详情页再跳转，让来源文件直接可见（行号在整块重写中稳定，定位可靠）
+      this.closeSheet();
+      this.close();
+      void revealEntryInFile(this.app, this.entry);
+    });
     this.sheetIcon(iconRow, "trash-2", "删除", "td-delete", () => { this.closeSheet(); this.host.requestDelete(this.entry); this.close(); });
     const listRow = this.sheet.createDiv({ cls: "db-td-sheet-list" });
     this.sheetRow(listRow, ["list-plus", "list", "plus"], "添加子任务", () => { this.closeSheet(); this.addInput.focus(); });

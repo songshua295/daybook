@@ -1,4 +1,4 @@
-import { App, Notice, TFile, TFolder, normalizePath, moment } from "obsidian";
+import { App, MarkdownView, Notice, TFile, TFolder, normalizePath, moment } from "obsidian";
 import type { DaybookSettings, SectionType, SectionConfig } from "./settings";
 import { DEFAULT_DIARY_FOLDER, getAllSections } from "./settings";
 
@@ -310,6 +310,33 @@ export async function removeLineRange(
   const { start, end } = clampRange(lines, startLine, endLine);
   lines.splice(start, end - start + 1);
   await app.vault.modify(file, lines.join("\n"));
+}
+
+/** 「原文」：新标签页打开条目来源文件，定位滚动到该条目所在行（记录菜单与任务详情页共用） */
+export async function revealEntryInFile(
+  app: App,
+  entry: { filePath: string; rawLineIndex?: number; endLineIndex?: number }
+): Promise<void> {
+  const file = app.vault.getAbstractFileByPath(entry.filePath);
+  if (!(file instanceof TFile)) {
+    new Notice("日记文件不存在");
+    return;
+  }
+  const leaf = app.workspace.getLeaf("tab");
+  await leaf.openFile(file);
+  if (leaf.view instanceof MarkdownView) {
+    const editor = leaf.view.editor;
+    const lineCount = editor.lineCount();
+    const line = Math.min(entry.rawLineIndex ?? 0, lineCount - 1);
+    editor.setCursor({ line, ch: 0 });
+    editor.scrollIntoView(
+      {
+        from: { line, ch: 0 },
+        to: { line: Math.min(entry.endLineIndex ?? line, lineCount - 1), ch: 0 },
+      },
+      true
+    );
+  }
 }
 
 /* ── 数据根迁移：旧目录整体迁入 Daybook/（一次性） ── */

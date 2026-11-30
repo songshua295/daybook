@@ -25,6 +25,7 @@ export interface LedgerRecord {
   id: string;
   date: string;              // YYYY-MM-DD（日期）
   kind: LedgerKind;          // 收支类型
+  advance?: boolean;         // 预支（仅支出）：可能发生的开支，照常计入支出与余额；列表置顶并用独立色区分
   amount: number;            // 金额（原始币种，交易原价）
   categoryId: string;        // 类别
   subId?: string;            // 二级分类
@@ -120,7 +121,7 @@ export function defaultLedgerBudget(): LedgerBudget {
   return { total: null, categories: [] };
 }
 
-function normalizeBudget(raw: unknown): LedgerBudget {
+export function normalizeBudget(raw: unknown): LedgerBudget {
   const out = defaultLedgerBudget();
   if (!raw || typeof raw !== "object") return out;
   const data = raw as { total?: unknown; categories?: unknown };

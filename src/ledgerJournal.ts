@@ -10,8 +10,8 @@
  * 口径约定：
  * - 每笔交易 = 一条 hledger transaction，日期行 = 日期 [HH:mm] * 描述；行尾 `;` 后是插件元数据标签。
  * - 标签键一律中文、单冒号（表达约定与追剧/习惯一致）：编号（身份）、账本、币种/汇率（币种折算）、
- *   优惠/退款（原貌）、报销账户/报销金额/报销说明、标签、地点/经手人/备注/附件、记录于（创建时间，
- *   人读 `YYYY-MM-DD HH:mm`）、导入批次。旧英文键（id/led/cur/at…）与旧毫秒时间戳仍可读取。
+ *   优惠/退款（原貌）、报销账户/报销金额/报销说明、预支（仅支出，值「是」）、标签、地点/经手人/备注/附件、
+ *   记录于（创建时间，人读 `YYYY-MM-DD HH:mm`）、导入批次。旧英文键（id/led/cur/at…）与旧毫秒时间戳仍可读取。
  *   类型与分类/账户由分录账户名推导，时间由日期行表达，不再重复写 kind/cat/sub/acc/to/clock。
  * - 分录金额一律是「实际金额」：支出 = 金额 − 优惠 − 退款（写入分录，便于直接观看与 hledger 统计）；
  *   优惠/退款等原貌保存在标签里（优惠/退款），解析时反推回 amount。
@@ -85,11 +85,11 @@ const TAG_KEY_ALIASES: Record<string, string> = {
   "优惠": "disc", "退款": "ref",
   "报销账户": "reb", "报销金额": "ramt", "报销说明": "rdet",
   "标签": "t", "地点": "addr", "经手人": "by", "备注": "oth",
-  "记录于": "at", "导入批次": "batch", "附件": "f",
+  "记录于": "at", "导入批次": "batch", "附件": "f", "预支": "adv",
   // 旧英文键（只读兼容）
   id: "id", led: "led", cur: "cur", rate: "rate", disc: "disc", ref: "ref",
   reb: "reb", ramt: "ramt", rdet: "rdet", t: "t", addr: "addr", by: "by",
-  oth: "oth", at: "at", batch: "batch", f: "f", clock: "clock",
+  oth: "oth", at: "at", batch: "batch", f: "f", clock: "clock", adv: "adv",
 };
 
 /** 内部键 → 中文键（写盘用；只写中文，不再产生英文键） */
@@ -97,6 +97,7 @@ const TAG_FIELD_NAMES: Record<string, string> = {
   id: "编号", led: "账本", cur: "币种", rate: "汇率",
   disc: "优惠", ref: "退款", reb: "报销账户", ramt: "报销金额", rdet: "报销说明",
   t: "标签", addr: "地点", by: "经手人", oth: "备注", at: "记录于", batch: "导入批次", f: "附件",
+  adv: "预支",
 };
 
 function encodeTagValue(v: string): string {
@@ -136,6 +137,12 @@ function parseRecordTime(val: string | undefined): number {
   if (/^\d+$/.test(v)) return parseInt(v, 10) || 0; // 旧格式：毫秒时间戳
   const m = moment(v, ["YYYY-MM-DD HH:mm", "YYYY-MM-DD HH:mm:ss", "YYYY-MM-DD"], true);
   return m.isValid() ? m.valueOf() : 0;
+}
+
+/** 预支标签：是 / 1 / true / yes 视为勾选；空、否、0、false 视为未勾选 */
+function parseAdvanceTag(v: string | undefined): boolean {
+  const s = (v ?? "").trim().toLowerCase();
+  return !!s && s !== "否" && s !== "0" && s !== "false" && s !== "no";
 }
 
 /* ── 描述 ── */
@@ -220,6 +227,7 @@ function recordTags(r: LedgerRecord): Tags {
     [TAG_FIELD_NAMES.reb]: r.reimbAccountId ?? "",
     [TAG_FIELD_NAMES.ramt]: r.reimbAmount ? String(r.reimbAmount) : "",
     [TAG_FIELD_NAMES.rdet]: r.reimbDetail ?? "",
+    [TAG_FIELD_NAMES.adv]: r.kind === "expense" && r.advance ? "是" : "",
     [TAG_FIELD_NAMES.t]: (r.tags ?? []).join("|"),
     [TAG_FIELD_NAMES.addr]: r.address ?? "",
     [TAG_FIELD_NAMES.by]: r.creator ?? "",
@@ -441,6 +449,7 @@ export function parseYearJournal(
       reimbAccountId: tags.reb || undefined,
       reimbAmount: tags.ramt ? parseFloat(tags.ramt) : undefined,
       reimbDetail: tags.rdet || undefined,
+      advance: kind === "expense" && parseAdvanceTag(tags.adv) ? true : undefined,
       currency: cur,
       rate: tags.rate ? parseFloat(tags.rate) : undefined,
       address: tags.addr || "",

@@ -58,6 +58,12 @@ export interface BillSource {
   amountMode: "signed" | "split" | "abs";
   /** 转账的两个账户写在同一格里（如「微信->支付宝」） */
   transferInOneCell?: boolean;
+  /** 只有这个来源才有的表头，识别时加权，避免多个 App 撞车 */
+  markers?: string[];
+  /** 备注列之外再拼进来的列（如「交易对方 + 商品」），按顺序拼接 */
+  noteExtra?: string[];
+  /** 该来源特有的类型写法 → 固定方向（"ignore" 表示不导入） */
+  kindMap?: Record<string, LedgerKind | "ignore">;
   hint: string;
 }
 
@@ -95,13 +101,16 @@ export const BILL_SOURCES: BillSource[] = [
     },
   },
   {
-    key: "qianji", label: "钱迹", amountMode: "signed",
-    hint: "钱迹导出的 CSV：交易时间、记账类型、交易金额、一级分类、二级分类、账户、关联账户、备注、标签",
+    key: "qianji", label: "钱迹", amountMode: "abs",
+    markers: ["账户1", "账户2", "账单标记", "已报销"],
+    kindMap: { "报销": "expense", "报销记录": "ignore" },
+    hint: "钱迹导出的 xlsx / csv：时间、账本、分类、二级分类、类型、金额、币种、账户1、账户2、备注、记账者……",
     map: {
-      date: ["交易时间", "日期"], time: ["时间"], kind: ["记账类型", "交易类型"],
-      amount: ["交易金额", "金额"], category: ["一级分类", "分类", "类别"], subcategory: ["二级分类", "子分类"],
-      account: ["账户", "账户名"], toAccount: ["关联账户", "转入账户"], note: ["备注"], tags: ["标签"],
-      currency: ["币种"], ledger: ["账本"], creator: ["创建人"],
+      date: ["时间", "交易时间", "日期"], kind: ["类型", "收支类型"],
+      amount: ["金额", "交易金额"], category: ["分类", "一级分类", "类别"], subcategory: ["二级分类", "子分类", "子类"],
+      account: ["账户1", "账户", "账户名"], toAccount: ["账户2", "关联账户", "转入账户"], ledger: ["账本"],
+      note: ["备注", "说明"], tags: ["标签"], discount: ["优惠券", "优惠"],
+      currency: ["币种", "货币"], creator: ["记账者", "记账人", "创建人", "创建用户"],
     },
   },
   {
@@ -114,23 +123,29 @@ export const BILL_SOURCES: BillSource[] = [
     },
   },
   {
-    key: "alipay", label: "支付宝账单", amountMode: "split", transferInOneCell: false,
-    hint: "支付宝交易明细 CSV（GB 编码）：交易时间、交易分类、交易对方、商品说明、收/支、金额(元)、收付款方式",
+    key: "alipay", label: "支付宝账单", amountMode: "abs", transferInOneCell: false,
+    markers: ["商品说明", "对方账号", "收/付款方式", "交易订单号", "商家订单号"],
+    noteExtra: ["商品说明", "备注"],
+    hint: "支付宝导出的 csv（前几十行是导出说明，会自动跳过）：交易时间、交易分类、交易对方、对方账号、商品说明、收/支、金额、收/付款方式、交易状态……",
     map: {
-      date: ["交易时间", "交易创建时间", "日期"], kind: ["收/支", "收支", "收 支"], amount: ["金额(元)", "金额（元）", "金额"],
-      incomeAmount: ["金额(元)"], expenseAmount: ["金额(元)"], category: ["交易分类", "分类"], subcategory: ["二级分类"],
-      account: ["收付款方式", "付款银行", "支付渠道"], toAccount: ["对应账户"], note: ["交易对方", "商品说明", "备注"],
-      tags: ["标签"], refund: ["退款金额"], discount: ["优惠金额"], currency: ["币种"], creator: ["创建人"], ledger: ["账本"],
+      date: ["交易时间", "交易创建时间", "时间", "日期"], kind: ["收/支", "收支", "收 支"],
+      amount: ["金额(元)", "金额（元）", "金额"],
+      category: ["交易分类", "分类"], account: ["收/付款方式", "收付款方式", "付款方式", "付款银行", "支付方式"],
+      note: ["交易对方", "商品说明", "备注"],
+      refund: ["退款金额"], discount: ["优惠金额"], currency: ["币种"], creator: ["创建人"], ledger: ["账本"],
     },
   },
   {
-    key: "wechat", label: "微信支付账单", amountMode: "split",
-    hint: "微信支付账单 CSV：交易时间、交易类型、交易对方、商品、收/支、金额(元)、支付方式、当前状态、备注",
+    key: "wechat", label: "微信支付账单", amountMode: "abs",
+    markers: ["交易单号", "商户单号", "当前状态", "支付方式"],
+    noteExtra: ["商品", "备注"],
+    hint: "微信支付导出的 xlsx / csv（前面十几行是说明，会自动跳过）：交易时间、交易类型、交易对方、商品、收/支、金额(元)、支付方式、当前状态……",
     map: {
-      date: ["交易时间", "日期"], kind: ["收/支", "收支"], amount: ["金额(元)", "金额"],
-      incomeAmount: ["金额(元)"], expenseAmount: ["金额(元)"], category: ["交易类型", "分类"], subcategory: ["二级分类"],
-      account: ["支付方式", "支付银行"], toAccount: ["转入账户"], note: ["商品", "备注", "交易对方"],
-      tags: ["标签"], refund: ["退款金额"], discount: ["优惠金额"], currency: ["币种"], creator: ["创建人"], ledger: ["账本"],
+      date: ["交易时间", "时间", "日期"], kind: ["收/支", "收支"],
+      amount: ["金额(元)", "金额"], category: ["交易类型", "分类"],
+      account: ["支付方式", "付款方式", "支付银行"],
+      note: ["交易对方", "商品", "备注"],
+      refund: ["退款金额"], discount: ["优惠金额"], currency: ["币种"], creator: ["创建人"], ledger: ["账本"],
     },
   },
   {
@@ -208,6 +223,7 @@ export interface BillSheet {
   headers: string[];      // 原始表头文本
   rows: string[][];       // 表头之下的数据行（已裁掉全空行，列数对齐表头）
   headerRow: number;      // 表头在原表中的行号（0 基），用于给用户展示
+  quality: number;        // 表头行的可信度打分（CSV 分隔符选择用）
 }
 
 let xlsxCache: any = null;
@@ -233,12 +249,12 @@ export function decodeText(bytes: Uint8Array): string {
   return s.replace(/^\uFEFF/, "");
 }
 
-/** 轻量 CSV：自动判定分隔符（, ; \t |），支持双引号转义与换行 */
-export function splitCsv(text: string): string[][] {
+/** 轻量 CSV：支持双引号转义与跨行字段；delim 不传时按出现次数自动判定 */
+export function splitCsv(text: string, delim?: string): string[][] {
   const sample = text.slice(0, 4000);
   const counts = [",", ";", "\t", "|"].map(d => ({ d, n: sample.split(d).length - 1 }));
   counts.sort((a, b) => b.n - a.n);
-  const delim = counts[0].n > 0 ? counts[0].d : ",";
+  const d = delim || (counts[0].n > 0 ? counts[0].d : ",");
   const rows: string[][] = [];
   let field = "", row: string[] = [], inQuote = false;
   for (let i = 0; i < text.length; i++) {
@@ -249,59 +265,103 @@ export function splitCsv(text: string): string[][] {
       continue;
     }
     if (c === '"') { inQuote = true; continue; }
-    if (c === delim) { row.push(field); field = ""; continue; }
+    if (c === d) { row.push(field); field = ""; continue; }
     if (c === "\n") { row.push(field); field = ""; rows.push(row); row = []; continue; }
     if (c === "\r") continue;
     field += c;
   }
   if (field !== "" || row.length) { row.push(field); rows.push(row); }
-  return rows.filter(r => r.some(c => (c || "").trim() !== ""));
+  /* 空行保留：表头行号与预览里的「第 N 行」都按原文件行号算 */
+  return rows;
 }
 
-/** 摊平后的二维数组 → 表：在前 15 行里挑「像表头」的那行（命中的常见列名最多） */
+/* ────────────────────────── 表头行定位 ────────────────────────── */
+
+/** 所有模板里出现过的列名（归一化），用来判断「这一行像不像表头」 */
+const HEADER_ALIASES: string[] = (() => {
+  const pool: string[] = [];
+  BILL_SOURCES.forEach(s => Object.keys(s.map).forEach(k => pool.push(...((s.map as Record<string, string[]>)[k] || []))));
+  return Array.from(new Set(pool.map(normKey).filter(Boolean)));
+})();
+
+const HEADER_SCAN_ROWS = 80;
+
+/**
+ * 一行的「表头相似度」：精确命中别名权重最高，长句（导出说明）不参与打分。
+ * 微信 / 支付宝的导出说明动辄十几二十行，所以不能只看前 15 行。
+ */
+function headerRowScore(cells: string[]): number {
+  let exact = 0, partial = 0, texty = 0;
+  for (const c of cells) {
+    if (!c || c.length > 24) continue;
+    texty++;
+    const n = normKey(c);
+    if (!n) continue;
+    if (HEADER_ALIASES.indexOf(n) >= 0) exact++;
+    else if (n.length <= 10 && HEADER_ALIASES.some(a => a.length >= 2 && (n.includes(a) || a.includes(n)))) partial++;
+  }
+  if (texty < 2) return 0;
+  return exact * 4 + partial + Math.min(texty, 16) * 0.2;
+}
+
+/** 摊平后的二维数组 → 表：在前 80 行里挑「最像表头」的那行（命中列名最多、且不是长句） */
 function aoaToSheet(name: string, aoa: any[][]): BillSheet {
   const str = (v: any): string => (v == null ? "" : String(v)).trim();
   const grid = aoa.map(r => (r || []).map(str));
-  const usable = grid.filter(r => r.some(c => c !== ""));
-  if (!usable.length) return { name, headers: [], rows: [], headerRow: -1 };
-  const aliasPool: string[] = [];
-  BILL_SOURCES.forEach(s => Object.keys(s.map).forEach(k => aliasPool.push(...(s.map as any)[k])));
-  const aliasNorm = [...new Set(aliasPool.map(normKey).filter(Boolean))];
   const firstIdx = grid.findIndex(r => r.some(c => c !== ""));
+  if (firstIdx < 0) return { name, headers: [], rows: [], headerRow: -1, quality: 0 };
   let best = firstIdx, bestScore = -1;
-  for (let i = firstIdx; i < Math.min(grid.length, firstIdx + 15); i++) {
+  const last = Math.min(grid.length, firstIdx + HEADER_SCAN_ROWS);
+  for (let i = firstIdx; i < last; i++) {
     const cells = grid[i];
-    if (!cells.some(c => c !== "")) continue;
-    let hits = 0, texty = 0;
-    cells.forEach(c => {
-      if (!c) return;
-      texty++;
-      const n = normKey(c);
-      if (!n) return;
-      if (aliasNorm.indexOf(n) >= 0) hits += 2;
-      else if (aliasNorm.some(a => a.length >= 2 && (n.includes(a) || a.includes(n)))) hits += 1;
-    });
-    const score = hits * 10 + texty;
+    if (cells.filter(c => c !== "").length < 2) continue;
+    const score = headerRowScore(cells);
     if (score > bestScore) { bestScore = score; best = i; }
   }
-  const headers = grid[best] || [];
-  const width = headers.reduce((m, c, i) => Math.max(m, c ? i + 1 : 0), 0);
+  if (bestScore < 4) { best = firstIdx; bestScore = headerRowScore(grid[firstIdx]); }
+  const headers = (grid[best] || []).slice();
+  while (headers.length && headers[headers.length - 1] === "") headers.pop();
+  const width = headers.length;
+  const headNorm = headers.map(normKey).join("|");
   const rows = grid.slice(best + 1).map(r => {
     const out = r.slice(0, width);
     while (out.length < width) out.push("");
     return out;
-  }).filter(r => r.some(c => c !== ""));
-  return { name, headers, rows, headerRow: best };
+  }).filter(r => {
+    const filled = r.filter(c => c !== "").length;
+    if (!filled) return false;
+    /* 表头之后的单列长句（页脚说明、分隔线）不算数据 */
+    if (width >= 3 && filled < 2) return false;
+    if (width >= 2 && r.map(normKey).join("|") === headNorm) return false;
+    return true;
+  });
+  return { name, headers, rows, headerRow: best, quality: bestScore };
+}
+
+/** CSV 的候选分隔符：按出现次数从多到少试，取表头质量最好的那种 */
+function readCsvBest(text: string, name: string): BillSheet | null {
+  const limit = Math.min(text.length, 400000);
+  const cands = [",", "\t", ";", "|"].map(d => {
+    let n = 0, at = 0;
+    while (at < limit) { const i = text.indexOf(d, at); if (i < 0 || i >= limit) break; n++; at = i + 1; }
+    return { d, n };
+  }).filter(c => c.n > 0).sort((a, b) => b.n - a.n).slice(0, 2);
+  if (!cands.length) cands.push({ d: ",", n: 0 });
+  let best: BillSheet | null = null;
+  cands.forEach(c => {
+    const sh = aoaToSheet(name, splitCsv(text, c.d));
+    if (!sh.headers.length) return;
+    if (!best || sh.quality > best.quality || (sh.quality === best.quality && sh.headers.length > best.headers.length)) best = sh;
+  });
+  return best;
 }
 
 /** 入口：按扩展名分流，返回每个工作表一张 BillSheet */
 export function readBillFile(bytes: Uint8Array, fileName: string): BillSheet[] {
   const ext = (fileName.split(".").pop() || "").toLowerCase();
   if (ext === "csv" || ext === "txt" || ext === "") {
-    const text = decodeText(bytes);
-    const aoa = splitCsv(text);
-    const sheets = [aoaToSheet(fileName, aoa)];
-    return sheets.filter(s => s.headers.length);
+    const sh = readCsvBest(decodeText(bytes), fileName);
+    return sh ? [sh] : [];
   }
   const X = xlsxLib();
   const wb = X.read(bytes, { type: "array", codepage: 936, cellDates: false });
@@ -331,7 +391,7 @@ export interface DetectResult {
   source: BillSource;
 }
 
-function scoreSource(src: BillSource, headers: string[]): { exact: number; fuzzy: number; missRequired: BillField[] } {
+function scoreSource(src: BillSource, headers: string[]): { exact: number; fuzzy: number; markers: number; missRequired: BillField[] } {
   const hn = headers.map(normKey);
   const assigned = new Set<number>();
   let exact = 0, fuzzy = 0;
@@ -345,19 +405,25 @@ function scoreSource(src: BillSource, headers: string[]): { exact: number; fuzzy
     assigned.add(col); used.add(f);
     if (aliases.indexOf(hn[col]) >= 0) exact++; else fuzzy++;
   });
+  const markers = (src.markers || []).filter(m => hn.indexOf(normKey(m)) >= 0).length;
   const required = (["date", "amount", "category", "account"] as BillField[]).filter(f => !used.has(f));
-  return { exact, fuzzy, missRequired: required };
+  return { exact, fuzzy, markers, missRequired: required };
 }
 
-/** 对每张表分别打分，返回按置信度排序的候选（首位即自动识别结果） */
+/** 对每张表分别打分，返回按置信度排序的候选（首位即自动识别结果；「通用识别」不参与自动匹配） */
 export function detectSheets(sheets: BillSheet[]): DetectResult[] {
   const out: DetectResult[] = [];
   sheets.forEach((sh, sheetIndex) => {
     BILL_SOURCES.forEach(src => {
-      const { exact, fuzzy, missRequired } = scoreSource(src, sh.headers);
-      const score = exact * 2 + fuzzy - missRequired.length * 3;
+      if (src.key === "auto") return;
+      const { exact, fuzzy, markers, missRequired } = scoreSource(src, sh.headers);
+      const score = exact * 3 + fuzzy + markers * 6 - missRequired.length * 4;
       if (score <= 0) return;
-      out.push({ key: src.key, label: src.label, sheetIndex, score, maxScore: Object.keys(src.map).length * 2, required: missRequired, source: src });
+      out.push({
+        key: src.key, label: src.label, sheetIndex, score,
+        maxScore: Object.keys(src.map).length * 3 + (src.markers || []).length * 6,
+        required: missRequired, source: src,
+      });
     });
   });
   out.sort((a, b) => b.score - a.score);
@@ -391,9 +457,24 @@ export function buildColumnMap(src: BillSource, sh: BillSheet): ColumnMap {
   return map;
 }
 
-export const unassignedColumns = (sh: BillSheet, map: ColumnMap): number[] => {
+/** 模板要求拼进备注、但界面上不单独占字段的列（如微信的「商品」、支付宝的「商品说明」） */
+export function noteExtraColumns(sh: BillSheet, map: ColumnMap, src: BillSource): number[] {
+  const used = new Set<number>();
+  (Object.keys(map) as BillField[]).forEach(f => { const v = map[f]; if (v != null) used.add(v); });
+  const out: number[] = [];
+  (src.noteExtra || []).forEach(alias => {
+    const a = normKey(alias);
+    if (!a) return;
+    const i = sh.headers.findIndex((h, j) => !used.has(j) && normKey(h) === a);
+    if (i >= 0) { used.add(i); out.push(i); }
+  });
+  return out;
+}
+
+export const unassignedColumns = (sh: BillSheet, map: ColumnMap, extra: number[] = []): number[] => {
   const used: number[] = [];
   (Object.keys(map) as BillField[]).forEach(f => { const v = map[f]; if (v != null) used.push(v); });
+  extra.forEach(i => { if (used.indexOf(i) < 0) used.push(i); });
   return sh.headers.map((_, i) => i).filter(i => used.indexOf(i) < 0);
 };
 
@@ -430,7 +511,15 @@ export function parseDateTime(v: any): { date: string; clock: string } | null {
   if (v instanceof Date && !isNaN(v.getTime())) {
     return { date: `${v.getFullYear()}-${pad2(v.getMonth() + 1)}-${pad2(v.getDate())}`, clock: `${pad2(v.getHours())}:${pad2(v.getMinutes())}` };
   }
-  const s = String(v).trim().replace(/\s+/g, " ").replace(/[年月]/g, "-").replace(/日/g, "").replace(/\./g, "-");
+  /* Excel 里日期列常被读成序列号（小数部分即时刻），字符串化之后在这里兜回来 */
+  const raw = String(v).trim();
+  if (/^\d{5,6}(?:\.\d+)?$/.test(raw)) {
+    const serial = fromSerial(Number(raw));
+    if (serial) return serial;
+  }
+  const s = raw.replace(/\s+/g, " ")
+    .replace(/[年月]/g, "-").replace(/日/g, "")
+    .replace(/[./\\]/g, "-");   // 支付宝导出用 2026/11/26 13:41 这种斜杠写法
   const m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?/);
   if (!m) return null;
   const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
@@ -440,11 +529,32 @@ export function parseDateTime(v: any): { date: string; clock: string } | null {
 }
 
 export function parseKind(text: string, signHint?: number): LedgerKind | "ignore" | null {
-  const n = normKey(text);
-  if (!n) return signHint == null ? null : signHint < 0 ? "expense" : "income";
+  const raw = (text || "").trim();
+  const n = normKey(raw);
+  if (!n) {
+    /* 「/」「-」「—」这类占位符：微信中性交易、支付宝未填方向的记录，一律不计收支 */
+    if (raw && /^[/\\\-—–_.·\s]+$/.test(raw)) return "ignore";
+    return signHint == null ? null : signHint < 0 ? "expense" : "income";
+  }
+  /* 先判「不计收支」：「不计收支」里含有「收支」二字，后判会被误当成收入。
+     只对「不计 / 无需跟踪」做包含匹配，「其他 / 无」必须整格相同，避免把「其他收入」也吞掉 */
+  if (IGNORE_KIND_WORDS.some(w => n === normKey(w)) || n.includes("不计") || n.includes("无需跟踪")) return "ignore";
   for (const g of KIND_WORDS) if (g.words.some(w => n === normKey(w) || (w.length > 1 && n.includes(normKey(w))))) return g.kind;
-  if (IGNORE_KIND_WORDS.indexOf(n) >= 0) return "ignore";
   return signHint == null ? null : signHint < 0 ? "expense" : "income";
+}
+
+/** 备注拼接：跳过占位符和「收款方备注:xxx」这类系统注解，避免备注全是噪音 */
+const NOTE_PLACEHOLDER = /^[/\\\-—–_.·\s]+$/;
+function joinNote(note: string, extras: string[]): string {
+  let out = (note || "").trim();
+  if (NOTE_PLACEHOLDER.test(out)) out = "";
+  for (const raw of extras) {
+    const part = (raw || "").trim();
+    if (!part || NOTE_PLACEHOLDER.test(part) || /[：:]/.test(part)) continue;
+    if (out && (out.includes(part) || part.includes(out))) continue;
+    out = out ? `${out} · ${part}` : part;
+  }
+  return out;
 }
 
 /* ────────────────────────── 行抽取 ────────────────────────── */
@@ -455,6 +565,7 @@ export interface ParsedBillRow {
   category: string; subcategory: string; account: string; toAccount: string;
   note: string; tags: string[]; refund: number; discount: number; currency: string; creator: string;
   error?: string;            // 有则默认不勾选
+  ignored?: boolean;         // 类型列判定为不计收支 / 不导入（error 行里区别于真正解析失败）
   warn?: string;             // 仅提示（如金额为 0），默认可勾选
   dup?: string;              // 重复原因（与已有记录 / 与本文件第 N 行重复），勾选「跳过重复」时不导入
   signed: number;            // 原文件里的正负（导出回原格式时用）
@@ -462,12 +573,16 @@ export interface ParsedBillRow {
 
 const cell = (row: string[], col?: number): string => (col == null || col < 0 ? "" : (row[col] ?? "").trim());
 
+/** 「/」「-」这类占位符在分类 / 账户列里等同于空，避免建出名字叫「/」的账户 */
+const cleanValue = (s: string): string => (NOTE_PLACEHOLDER.test((s || "").trim()) ? "" : (s || "").trim());
+
 const isBlankRow = (r: string[]): boolean => !(r || []).some(c => String(c ?? "").trim() !== "");
 
 /** 把一行的原始文本按映射抽成规范记录（含错误原因，便于界面提示） */
 export function extractRows(sh: BillSheet, map: ColumnMap, src: BillSource, existing?: Set<string>): ParsedBillRow[] {
   const out: ParsedBillRow[] = [];
   const seen = new Map<string, number>();
+  const extraCols = noteExtraColumns(sh, map, src);
   sh.rows.forEach((r, i) => {
     const line = sh.headerRow + i + 2;
     if (isBlankRow(r)) return;
@@ -480,7 +595,7 @@ export function extractRows(sh: BillSheet, map: ColumnMap, src: BillSource, exis
     let amount: number | null = null;
     let sign = 1;
     let kind: LedgerKind | "ignore" | null = null;
-    if (rawIncome || rawExpense) {                 // 收入 / 支出分列（随手记、挖财、支付宝、微信）
+    if (rawIncome || rawExpense) {                 // 收入 / 支出分列（随手记、挖财等）
       const inc = parseAmount(rawIncome), exp = parseAmount(rawExpense);
       if (inc) { amount = inc; sign = 1; kind = "income"; }
       else if (exp) { amount = exp; sign = -1; kind = "expense"; }
@@ -491,29 +606,31 @@ export function extractRows(sh: BillSheet, map: ColumnMap, src: BillSource, exis
     }
     const rawKind = cell(r, map.kind);
     if (!kind) {
-      kind = map.kind != null
-        ? parseKind(rawKind, amount != null ? sign : undefined)
-        : (amount != null ? (sign < 0 ? "expense" : "income") : null);
+      const fixed = rawKind && src.kindMap ? src.kindMap[rawKind] : undefined;
+      /* 有类型列时以类型列为准（金额恒正的账单不能靠正负猜方向）；类型为空才回落到金额正负 */
+      kind = fixed ? fixed : (map.kind != null
+        ? parseKind(rawKind, src.amountMode === "abs" ? undefined : (amount != null ? sign : undefined))
+        : (amount != null ? (sign < 0 ? "expense" : "income") : null));
     }
-    let account = cell(r, map.account);
-    let toAccount = cell(r, map.toAccount);
+    let account = cleanValue(cell(r, map.account));
+    let toAccount = cleanValue(cell(r, map.toAccount));
     if (kind === "transfer" && !toAccount && src.transferInOneCell) {
       const sp = account.split(/->|→|—>| - /);
       if (sp.length >= 2) { account = sp[0].trim(); toAccount = sp.slice(1).join("").trim(); }
     }
-    const note = cell(r, map.note);
+    const note = joinNote(cell(r, map.note), extraCols.map(c => cell(r, c)));
     const tags = cell(r, map.tags).split(/[,，、|\/]/).map(t => t.trim()).filter(Boolean).slice(0, 12);
     const row: ParsedBillRow = {
       line, date: dt?.date ?? "", clock: dt?.clock || (clockFromCol ? `${pad2(Number(clockFromCol[1]))}:${clockFromCol[2]}` : ""),
       kind: kind === "ignore" || kind === null ? "expense" : kind,
       rawKind, amount: amount ?? 0,
-      category: cell(r, map.category), subcategory: cell(r, map.subcategory),
+      category: cleanValue(cell(r, map.category)), subcategory: cleanValue(cell(r, map.subcategory)),
       account, toAccount, note, tags,
       refund: parseAmount(cell(r, map.refund)) ?? 0, discount: parseAmount(cell(r, map.discount)) ?? 0,
-      currency: cell(r, map.currency), creator: cell(r, map.creator), signed: sign,
+      currency: cleanValue(cell(r, map.currency)), creator: cleanValue(cell(r, map.creator)), signed: sign,
     };
     if (!dt) row.error = "日期无法识别";
-    else if (kind === "ignore") row.error = `状态「${rawKind || "--"}」不计收支`;
+    else if (kind === "ignore") { row.ignored = true; row.error = !rawKind || rawKind.indexOf("不计") >= 0 ? "不计收支，已跳过" : `「${rawKind}」不导入`; }
     else if (amount == null) row.error = "金额缺失或不是数字";
     else if (amount === 0) row.warn = "金额为 0";
     else if (kind === "transfer" && !toAccount) row.error = "转账缺转入账户（可用「强制方向」按收支导入）";

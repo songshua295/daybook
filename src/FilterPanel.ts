@@ -1,8 +1,9 @@
 /**
  * FilterPanel.ts — 章节内容筛选面板（挂在左侧筛选抽屉 .db-drawer-body 内）
  *
- * 只渲染当前章节类型相关的维度：闪念=心情/标签/链接/附件，计划=优先级/逾期，
- * 习惯=今日打卡态/应打卡/期间有打卡。条件改动即时回调视图重跑筛选。
+ * 只渲染当前章节类型相关的维度：闪念=心情/标签/链接/附件，
+ * 计划=优先级/逾期 + 打卡态（打卡已并入计划章节，维度只作用于列表顶部「打卡」组）。
+ * 条件改动即时回调视图重跑筛选。
  * （计划的「已完成 / 未完成」不在本面板：那是常驻视图开关，在顶栏「···」里。）
  *
  * 交互约定（全面板统一，别破例）：
@@ -13,6 +14,7 @@
 
 import type DaybookPlugin from "./main";
 import type { SectionConfig } from "./settings";
+import { habitsEnabled } from "./settings";
 import { setIcon } from "obsidian";
 import { PRIORITY_META, PRIORITY_EMOJI, type PriorityLevel } from "./fileReader";
 import {
@@ -98,9 +100,7 @@ export class FilterPanel {
       return;
     }
     el.createSpan({ cls: "db-filter-count-num", text: String(this.lastCount) });
-    const unit = this.type === "habits"
-      ? "个习惯"
-      : this.filtering ? "条" : "条今日记录";
+    const unit = this.filtering ? "条" : "条今日记录";
     el.createSpan({ cls: "db-filter-count-unit", text: unit });
     if (this.filtering && this.lastDays > 1) {
       el.createSpan({ cls: "db-filter-count-unit db-filter-count-span", text: `跨 ${this.lastDays} 天` });
@@ -231,13 +231,13 @@ export class FilterPanel {
       { value: "lastmonth", label: "上月", tip: "只看上月" },
       { value: "custom", label: "自定义", tip: "自己填起止日期" },
     ];
-    const dateMain = this.single(this.type === "habits" ? "期间打卡" : "日期", presets,
+    const dateMain = this.single("日期", presets,
       this.f.datePreset, "", v => {
         this.f.datePreset = v as SectionFilter["datePreset"];
         this.changed();
-      }, this.f.datePreset ? undefined
-        : this.type === "habits" ? "不选＝看整个记录期间" : "不选日期＝在全部历史里筛");
+      }, this.f.datePreset ? undefined : "不选日期＝在全部历史里筛");
     if (this.f.datePreset === "custom") {
+      // 打卡（并入计划）对日期范围的语义：该期间内有打卡记录（见 filters.matchHabit）
       const range = dateMain.createDiv({ cls: "db-filter-range" });
       const from = range.createEl("input", { cls: "db-filter-date", type: "date", attr: { "aria-label": "起始日期" } });
       from.value = this.f.dateFrom;
@@ -251,40 +251,31 @@ export class FilterPanel {
     /* 类型专属维度 */
     if (this.type === "memos") this.renderMemos();
     else if (this.type === "plans") this.renderPlans();
-    else if (this.type === "habits") this.renderHabits();
 
-    /* 链接 / 附件（记录类章节；习惯章节的对象不是日记条目） */
-    if (this.type !== "habits") {
-      this.presence("链接", this.f.links, v => { this.f.links = v; this.changed(); }, "链接（双链 / 外链）");
-      this.presence("附件", this.f.attachments, v => { this.f.attachments = v; this.changed(); }, "图片 / 音视频附件");
-    }
+    /* 链接 / 附件 */
+    this.presence("链接", this.f.links, v => { this.f.links = v; this.changed(); }, "链接（双链 / 外链）");
+    this.presence("附件", this.f.attachments, v => { this.f.attachments = v; this.changed(); }, "图片 / 音视频附件");
 
-    /* 状态：默认只展示未归档；仅提供「已归档」切换，再点回到未归档（无“进行中”空按钮） */
+    /* 状态：默认只展示未归档；仅提供「已归档」切换，再点回到未归档（无“进行中”空按钮）。
+       计划章节下同时作用于任务（已归档块）与打卡（已归档习惯，列表顶部打卡组改显已归档） */
     this.toggle("状态", { value: "archived", label: "已归档", tip: "只看已归档的记录" },
       this.f.status === "archived",
       v => { this.f.status = v ? "archived" : "active"; this.changed(); });
-    if (this.type !== "habits") {   // 习惯本身没有置顶概念
-      this.toggle("置顶", { value: "pin", label: "只看", tip: "只看置顶记录" },
-        this.f.pinnedOnly, v => { this.f.pinnedOnly = v; this.changed(); });
-    }
+    this.toggle("置顶", { value: "pin", label: "只看", tip: "只看置顶记录" },
+      this.f.pinnedOnly, v => { this.f.pinnedOnly = v; this.changed(); });
 
     /* 标签：数量不定、可能很长，放最后，避免把常用维度顶出可视区 */
-    if (this.type !== "habits") {
-      this.multi("标签", this.opts.tags.map(t => ({
-        value: t.tag, label: `#${t.tag}`, count: t.count, tip: `标签 ${t.tag}`,
-      })), this.f.tags, v => {
-        this.f.tags = this.f.tags.includes(v) ? this.f.tags.filter(x => x !== v) : [...this.f.tags, v];
-        this.changed();
-      }, this.opts.tags.length === 0 ? "这个章节还没出现过 #标签" : undefined);
-    }
+    this.multi("标签", this.opts.tags.map(t => ({
+      value: t.tag, label: `#${t.tag}`, count: t.count, tip: `标签 ${t.tag}`,
+    })), this.f.tags, v => {
+      this.f.tags = this.f.tags.includes(v) ? this.f.tags.filter(x => x !== v) : [...this.f.tags, v];
+      this.changed();
+    }, this.opts.tags.length === 0 ? "这个章节还没出现过 #标签" : undefined);
   }
 
   private qPlaceholder(): string {
-    switch (this.type) {
-      case "plans": return "搜索任务，空格分隔多关键词（如：报告 周五）";
-      case "habits": return "搜索习惯名或打卡备注";
-      default: return `搜索${this.opts.section.label}，空格分隔多关键词`;
-    }
+    if (this.type === "plans") return "搜索任务或打卡，空格分隔多关键词（如：报告 周五）";
+    return `搜索${this.opts.section.label}，空格分隔多关键词`;
   }
 
   /* ── 各类型专属行 ── */
@@ -316,9 +307,13 @@ export class FilterPanel {
       this.f.overdueOnly, () => { this.f.overdueOnly = !this.f.overdueOnly; this.changed(); });
     this.chip(values, { value: "due", label: "设了截止日", tip: "只看设置了截止日期的任务" },
       this.f.dueOnly, () => { this.f.dueOnly = !this.f.dueOnly; this.changed(); });
+
+    // 打卡维度（打卡已并入计划章节，作用于列表顶部「打卡」组）；总开关关闭时不出现
+    if (habitsEnabled(this.opts.plugin.settings)) this.renderCheckins();
   }
 
-  private renderHabits(): void {
+  /** 打卡维度（原习惯章节筛选行）：今日打卡态 + 今天该做，只作用于打卡区 */
+  private renderCheckins(): void {
     this.single("今日打卡", [
       { value: "checked", label: "已打卡", tip: "今天已打过卡" },
       { value: "none", label: "未打卡", tip: "今天还没打卡" },
@@ -326,7 +321,7 @@ export class FilterPanel {
       { value: "rest", label: "休息日", tip: "今天不是执行日" },
     ], this.f.checkins, "all", v => { this.f.checkins = v as SectionFilter["checkins"]; this.changed(); });
 
-    this.toggle("应打卡", { value: "today", label: "今天该做", tip: "排除今天不用执行的习惯" },
+    this.toggle("应打卡", { value: "today", label: "今天该做", tip: "排除今天不用执行的打卡" },
       this.f.shouldToday, v => { this.f.shouldToday = v; this.changed(); });
   }
 }

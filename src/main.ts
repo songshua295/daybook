@@ -1,6 +1,7 @@
 import { Notice, Plugin, Platform } from "obsidian";
 import { DaybookView, VIEW_TYPE_JOURNAL } from "./JournalView";
 import { DashboardView, VIEW_TYPE_DASHBOARD } from "./DashboardView";
+import { DaybookAiView, VIEW_TYPE_AI } from "./aiView";
 import {
   DaybookSettings,
   DaybookSettingTab,
@@ -23,6 +24,18 @@ export default class DaybookPlugin extends Plugin {
 
   async onload() {
     await this.loadSettings();
+
+    // 安卓端状态栏避让：Android 15 起强制边到边（WebView 铺到状态栏底下），
+    // 而 WebView 的 env(safe-area-inset-*) 只有 viewport 声明 viewport-fit=cover
+    // 才会报出真实插值，否则恒为 0 —— 顶栏会钻进状态栏。这里补齐声明
+    // （幂等，多次加载不重复；桌面端无此问题直接跳过）。
+    if (Platform.isMobileApp) {
+      const meta = document.querySelector('meta[name="viewport"]');
+      const content = meta?.getAttribute("content") ?? "";
+      if (meta && content && !/\bviewport-fit\s*=/.test(content)) {
+        meta.setAttribute("content", `${content}, viewport-fit=cover`);
+      }
+    }
 
     // 数据根迁移：旧目录（Daily/ 等）整体迁入 Daybook/（一次性，最先执行）
     try {
@@ -60,6 +73,7 @@ export default class DaybookPlugin extends Plugin {
 
     this.registerView(VIEW_TYPE_JOURNAL, (leaf) => new DaybookView(leaf, this));
     this.registerView(VIEW_TYPE_DASHBOARD, (leaf) => new DashboardView(leaf, this));
+    this.registerView(VIEW_TYPE_AI, (leaf) => new DaybookAiView(leaf, this));
 
     this.addRibbonIcon("book-open", "Daybook", () => {
       this.activateView();
@@ -86,6 +100,16 @@ export default class DaybookPlugin extends Plugin {
         const view = this.getJournalView();
         if (view) { view.openAiPage(); return; }
         void this.activateView().then(() => this.getJournalView()?.openAiPage());
+      },
+    });
+
+    this.addCommand({
+      id: "toggle-ai-panel",
+      name: "切换 AI 助手侧栏面板",
+      callback: async () => {
+        const existing = this.app.workspace.getLeavesOfType(VIEW_TYPE_AI)[0];
+        if (existing) { existing.detach(); return; }
+        await this.openAiPanel();
       },
     });
 
@@ -135,7 +159,7 @@ export default class DaybookPlugin extends Plugin {
           this.settings.panels.push({ id: "record", name: "记录", sections: memos });
         }
         if (plans.length > 0) {
-          this.settings.panels.push({ id: "plans", name: "计划", sections: plans });
+          this.settings.panels.push({ id: "plans", name: "待办", sections: plans });
         }
       } else {
         // 全部放一个版块
@@ -175,6 +199,24 @@ export default class DaybookPlugin extends Plugin {
       dirty = true;
     }
     if (dirty) await this.saveSettings();
+
+    // 迁移：习惯打卡并入计划章节（一次性）——移除 type=habits 的章节与空版块。
+    // 打卡数据仍在 habits 文件夹（Daybook/habits/<习惯名>.md），不受此迁移影响；
+    // 此后计划页在任务列表顶部渲染「打卡」组（typeEnabled.habits 为子功能总开关）。
+    if (!this.settings.habitsMergedIntoPlansV1) {
+      dirty = false;
+      const beforeCount = this.settings.panels.length;
+      this.settings.panels.forEach(p => {
+        const n = p.sections.length;
+        p.sections = p.sections.filter(sc => String(sc.type) !== "habits");
+        if (p.sections.length !== n) dirty = true;
+      });
+      this.settings.panels = this.settings.panels.filter(p => p.sections.length > 0);
+      if (this.settings.panels.length !== beforeCount) dirty = true;
+      if (this.settings.panels.length === 0) { this.settings.panels = cloneDefaults(); dirty = true; }
+      this.settings.habitsMergedIntoPlansV1 = true;
+      if (dirty) await this.saveSettings();
+    }
 
     // 注入：记账（ledger）章节。旧版曾移除过「expenses」记账类型，这里用新类型 id +
     // ledgerPanelAddedV1 守卫，只注入一次，不与上面的旧数据清理互相打架。
@@ -254,6 +296,24 @@ export default class DaybookPlugin extends Plugin {
         new Notice("Daybook 打开失败：" + (e instanceof Error ? e.message : String(e)));
         throw e;
       }
+    }
+    workspace.revealLeaf(leaf);
+  }
+
+  /** AI 助手独立面板：已有则聚焦；没有则桌面端停靠右侧边栏，手机端在主区开标签。
+      入口：命令「切换 AI 助手侧栏面板」、以及设置「AI 助手在右侧栏打开」生效时的「···」→ AI 助手 */
+  async openAiPanel(): Promise<void> {
+    const { workspace } = this.app;
+    const existing = workspace.getLeavesOfType(VIEW_TYPE_AI)[0];
+    if (existing) { workspace.revealLeaf(existing); return; }
+    const leaf = Platform.isMobile
+      ? workspace.getLeaf(true)
+      : (workspace.getRightLeaf(false) ?? workspace.getLeaf(true));
+    try {
+      await leaf.setViewState({ type: VIEW_TYPE_AI, active: true });
+    } catch (e) {
+      new Notice("AI 助手面板打开失败：" + (e instanceof Error ? e.message : String(e)));
+      throw e;
     }
     workspace.revealLeaf(leaf);
   }

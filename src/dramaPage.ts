@@ -62,7 +62,7 @@ function shortUrl(url: string): string {
 /** 编辑页（属性页）里的行；一次只有一行处于编辑态 */
 type EditorRow =
   | "cover" | "title" | "originalName" | "category" | "tags" | "status"
-  | "episodes" | "totalEpisodes" | "next" | "douban" | "finishedAt";
+  | "episodes" | "totalEpisodes" | "next" | "douban" | "finishedAt" | "note";
 
 /** field 有值 = 这一行对应列表卡片上的某个可显隐字段（点字段名可切换） */
 interface RowDef {
@@ -84,6 +84,7 @@ const EDITOR_ROWS: RowDef[] = [
   { key: "next", icon: "play", label: "下一集直达", field: "next" },
   { key: "douban", icon: "link", label: "豆瓣 URL", field: "douban" },
   { key: "finishedAt", icon: "calendar", label: "看完时间", field: "dates" },
+  { key: "note", icon: "file-text", label: "备注", field: "note" },
 ];
 
 /**
@@ -93,7 +94,7 @@ const EDITOR_ROWS: RowDef[] = [
  * 影视类型（Notion 下拉 + 可新建）、标签（Notion 多选）、链接（可点 + 铅笔）。
  */
 const FIELD_ROWS: EditorRow[] = [
-  "title", "originalName", "episodes", "totalEpisodes", "finishedAt",
+  "title", "originalName", "episodes", "totalEpisodes", "finishedAt", "note",
 ];
 
 /** textarea 高度跟随内容：先放开量一次自然高度再写回（overflow:hidden 保证不出滚动条） */
@@ -303,6 +304,7 @@ export class DramaPage {
       String(s.totalEpisodes),
       s.nextEpisodeUrl,
       s.doubanUrl,
+      s.note,
     ].join("\n");
   }
 
@@ -438,6 +440,9 @@ export class DramaPage {
     if (on("category") && s.category) pills.createSpan({ cls: "db-drama-cat", text: s.category });
     if (on("tags")) s.tags.forEach(t => pills.createSpan({ cls: "db-drama-tag", text: t }));
     if (!pills.children.length) pills.remove();
+
+    /* 备注行：最多两行，超出省略；换行保留 */
+    if (on("note") && s.note.trim()) main.createDiv({ cls: "db-drama-note", text: s.note.trim() });
 
     const prog = main.createDiv({ cls: "db-drama-prog" });
     const meta = prog.createDiv({ cls: "db-drama-meta" });
@@ -731,6 +736,7 @@ export class DramaPage {
       case "finishedAt": return s.finishedAt;
       case "next": return s.nextEpisodeUrl;
       case "douban": return s.doubanUrl;
+      case "note": return s.note;
     }
     return "";
   }
@@ -752,6 +758,8 @@ export class DramaPage {
         return moment(v, "YYYY-MM-DD", true).isValid() ? { finishedAt: v } : {};
       case "next": return { nextEpisodeUrl: v };
       case "douban": return { doubanUrl: v };
+      /* 备注保留多行：只掐首尾空白，中间换行原样入库 */
+      case "note": return { note: v };
     }
     return {};
   }
@@ -774,6 +782,7 @@ export class DramaPage {
       case "finishedAt": return { placeholder: "YYYY-MM-DD", aria: "看完时间", date: true, inputMode: "numeric", noCaps: true };
       case "next": return { placeholder: "https://…", aria: "下一集直达链接", inputMode: "url", noCaps: true };
       case "douban": return { placeholder: "https://movie.douban.com/subject/…", aria: "豆瓣 URL", inputMode: "url", noCaps: true };
+      case "note": return { placeholder: "看点、资源、感想…", aria: "备注", noCaps: true };
     }
     return { placeholder: "", aria: "值" };
   }
@@ -861,9 +870,15 @@ export class DramaPage {
     this.propSubEl = null;
 
     const head = host.createDiv({ cls: "db-drama-subhead" });
+    /* 顶栏与任务详情同款（db-sub-* 共用）：左上「⌄」收起 · 中间剧名；底部操作条只留一个主操作。
+       收起 = 返回（PC 端没有系统返回键，必须常显），有改动先问保存 / 不保存 */
+    const back = head.createDiv({ cls: "db-sub-head-btn", attr: { role: "button", tabindex: "0", "aria-label": "返回追剧列表" } });
+    setIcon(back, "chevron-down");
+    back.addEventListener("click", () => this.requestClose());
     this.subheadTitleEl = head.createSpan({
-      cls: "db-drama-subhead-title", text: this.editIsNew ? "新增剧集" : s.title || "编辑剧集",
+      cls: "db-sub-head-title", text: this.editIsNew ? "新增剧集" : s.title || "编辑剧集",
     });
+    head.createDiv({ cls: "db-sub-head-spacer" });
 
     const body = host.createDiv({ cls: "db-drama-body is-form" });
     const props = body.createDiv({ cls: "db-drama-card is-form is-props" });
@@ -894,20 +909,17 @@ export class DramaPage {
       });
     }
 
-    /* 底部悬浮操作条：贴在容器底部，滚到表单中段也能退出，不必划回顶部找返回键。
-       「返回」会检查草稿——改过就问保存/不保存，没改过直接回列表；「确定」有改动就存。 */
+    /* 底部悬浮操作条：贴在滚动容器底边，随时能提交。外层只负责铺满整宽（背景 / 发丝线），
+       内层按内容列留边——手机上是内容边距，宽屏上与属性行同一条限宽列。 */
     const actions = host.createDiv({ cls: "db-drama-actions" });
     this.actionsEl = actions;
-    const back = actions.createEl("button", { cls: "db-drama-act is-ghost", attr: { type: "button", "aria-label": "返回追剧列表" } });
-    setIcon(back.createSpan({ cls: "db-drama-act-icon" }), "chevron-left");
-    back.createSpan({ text: "返回" });
-    back.addEventListener("click", () => this.requestClose());
-    const ok = actions.createEl("button", { cls: "db-drama-act is-primary", attr: { type: "button", "aria-label": "保存并返回追剧列表" } });
+    const bar = actions.createDiv({ cls: "db-drama-actions-inner" });
+    const ok = bar.createEl("button", { cls: "db-drama-act is-primary", attr: { type: "button", "aria-label": "保存并返回追剧列表" } });
     setIcon(ok.createSpan({ cls: "db-drama-act-icon" }), "check");
-    ok.createSpan({ text: "确定" });
+    ok.createSpan({ text: "保存" });
     ok.addEventListener("click", () => this.confirmEditor());
     /* 安卓：点空白处收起键盘。软键盘不吃「点别处就自动失焦」这一套，不收的话
-       它会一直顶住下半屏，底部那条「返回 / 确定」被压在键盘下面看不见也点不到。
+       它会一直顶住下半屏，底部那条「保存」被压在键盘下面看不见也点不到。
        挂在 body 上（每次渲染重建，监听器随行内容一起消失），控件本身不触发。 */
     body.addEventListener("pointerdown", (e: PointerEvent) => {
       const t = e.target as HTMLElement | null;
@@ -1064,6 +1076,8 @@ export class DramaPage {
     if (!s) return;
     const hint = this.fieldHint(def.key);
     const flow = !!opts && opts.flow === true;
+    /* 备注是唯一的多行格：回车换行、不跳格、键盘键位显示「换行」 */
+    const multiline = def.key === "note";
     /* 属性页里文本行的排布顺序就是填写顺序：中间行回车跳下一格，末行回车收键盘 */
     const isLastFlow = FIELD_ROWS.indexOf(def.key) === FIELD_ROWS.length - 1;
     const el = cell.createEl("textarea", {
@@ -1073,7 +1087,7 @@ export class DramaPage {
         spellcheck: "false",
         placeholder: hint.placeholder,
         "aria-label": hint.aria,
-        enterkeyhint: flow && !isLastFlow ? "next" : "done",
+        enterkeyhint: multiline ? "enter" : (flow && !isLastFlow ? "next" : "done"),
       },
     });
     el.value = this.fieldValue(def.key);
@@ -1093,7 +1107,9 @@ export class DramaPage {
     const normalize = (): string => {
       if (hint.date) return formatDateDigits(el.value);
       if (hint.numeric) return el.value.replace(/[^\d]/g, "");
-      /* 属性值都是单行语义：粘贴带进来换行会把列表卡片的那一行撑坏，收成空格 */
+      /* 备注保留多行：统一换行符即可 */
+      if (multiline) return el.value.replace(/\r\n?/g, "\n");
+      /* 其余属性值都是单行语义：粘贴带进来换行会把列表卡片的那一行撑坏，收成空格 */
       return el.value.replace(/[\r\n]+/g, " ");
     };
     const write = (): void => {
@@ -1120,7 +1136,9 @@ export class DramaPage {
     });
     el.addEventListener("keydown", (e: KeyboardEvent) => {
       if (e.key !== "Enter") return;
-      /* 属性值都是单行，没有「Shift+Enter 换行」这回事：回车一律当成这一格填完 */
+      /* 备注格回车就是换行，交给 textarea 默认行为 */
+      if (multiline) { write(); return; }
+      /* 其余属性值都是单行，没有「Shift+Enter 换行」这回事：回车一律当成这一格填完 */
       e.preventDefault();
       write();
       /* 回车 = 这一格填完：能跳就跳下一格（键盘不收起），末行 / 编辑态行则收键盘 */

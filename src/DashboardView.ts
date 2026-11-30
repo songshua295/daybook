@@ -2,7 +2,7 @@ import { App, Component, ItemView, WorkspaceLeaf, setIcon, moment } from "obsidi
 import type DaybookPlugin from "./main";
 import { readAllJournalEntries, formatDateLabel, planTodoProgress, type DayGroup, type JournalEntry } from "./fileReader";
 import { checkinState, isExecuteDay, loadHabits, type CheckinRow, type HabitConfig } from "./habitManager";
-import { isTypeEnabled, type SectionType } from "./settings";
+import { habitsEnabled, isTypeEnabled, type SectionType } from "./settings";
 
 export const VIEW_TYPE_DASHBOARD = "daybook-dashboard-view";
 
@@ -65,9 +65,15 @@ export class DashboardPage extends Component {
     this.loading = true;
     try {
       this.groups = await readAllJournalEntries(this.app, this.plugin.settings);
-      const habits = await loadHabits(this.app, this.plugin.settings);
-      this.habitConfigs = habits.map(h => h.config);
-      this.checkinRows = habits.flatMap(h => h.rows);
+      // 打卡统计随「计划内打卡」总开关一起显隐（关闭时跳过习惯文件读取）
+      if (habitsEnabled(this.plugin.settings)) {
+        const habits = await loadHabits(this.app, this.plugin.settings);
+        this.habitConfigs = habits.map(h => h.config);
+        this.checkinRows = habits.flatMap(h => h.rows);
+      } else {
+        this.habitConfigs = [];
+        this.checkinRows = [];
+      }
       this.loaded = true;
     } catch (error) {
       console.error("[Daybook] Dashboard 数据加载失败：", error);
@@ -110,12 +116,13 @@ export class DashboardPage extends Component {
   /* ═══ 1. Header Bar ═══ */
   private buildHeader(root: HTMLElement) {
     const header = root.createDiv({ cls: "db-header" });
-    // 页内新页面：标题左侧加返回箭头，点按揭开本页回到闪念
+    // 页内新页面：标题左侧加统一的「⌄ 收起」（图标语义与全插件二级页一致），
+    // 按钮外观沿用仪表盘自己的 db-icon-btn 体系（页头已自带状态栏避让）
     let titleGroup: HTMLElement;
     if (this.onBack) {
       const left = header.createDiv({ cls: "db-header-left" });
       const backBtn = left.createDiv({ cls: "db-icon-btn db-header-back", attr: { "aria-label": "返回", role: "button", tabindex: "0" } });
-      setIcon(backBtn, "chevron-left");
+      setIcon(backBtn, "chevron-down");
       backBtn.addEventListener("click", () => this.onBack?.());
       backBtn.addEventListener("keydown", (e) => {
         if ((e.key === "Enter" || e.key === " ") && !e.repeat) { e.preventDefault(); this.onBack?.(); }
@@ -215,10 +222,10 @@ export class DashboardPage extends Component {
     const tt = container.createDiv({ cls: "db-section-title" });
     setIcon(tt, "toggle-left"); tt.createSpan({ text: "记录类型开关" });
 
+    // 章节类型开关（打卡不再是章节类型，「待办内打卡」是子功能开关，单独渲染）
     const typeToggles: { key: SectionType; icon: string; title: string; subtitle: string }[] = [
       { key: "memos", icon: "zap", title: "闪念", subtitle: "关闭后闪念章节不再显示" },
-      { key: "plans", icon: "calendar-check", title: "待办计划", subtitle: "关闭后计划章节不再显示" },
-      { key: "habits", icon: "droplet", title: "习惯打卡", subtitle: "关闭后习惯章节与习惯卡片不再显示" },
+      { key: "plans", icon: "calendar-check", title: "待办", subtitle: "关闭后待办章节不再显示" },
     ];
     typeToggles.forEach(({ key, icon, title, subtitle }) => {
       this.buildToggleCard(container, {
@@ -231,6 +238,16 @@ export class DashboardPage extends Component {
           this.render();
         },
       });
+    });
+    this.buildToggleCard(container, {
+      icon: "droplet", title: "待办内打卡", subtitle: "关闭后待办页不显示打卡区与打卡筛选",
+      enabled: habitsEnabled(this.plugin.settings),
+      onToggle: async v => {
+        this.plugin.settings.typeEnabled.habits = v;
+        await this.plugin.saveSettings();
+        this.plugin.getJournalView()?.buildUI();
+        this.render();
+      },
     });
 
     const dt = container.createDiv({ cls: "db-section-title" });
@@ -357,19 +374,27 @@ export class DashboardPage extends Component {
     });
 
     const t = this.todayStr();
-    // 今日应打卡的习惯 = 未归档且今天是执行日（休息日不计入分母）
-    const activeHabits = this.habitConfigs.filter(h => !h.archived && isExecuteDay(h, t));
+    // 今日应打卡的习惯 = 未归档且今天是执行日（休息日不计入分母）；总开关关闭时整卡不显示
+    const showHabits = habitsEnabled(this.plugin.settings);
+    const activeHabits = showHabits
+      ? this.habitConfigs.filter(h => !h.archived && isExecuteDay(h, t))
+      : [];
     const habitsDone = activeHabits.filter(h => checkinState(this.checkinRows, h.id, t, h.executeDays) === "checked").length;
 
     const totalEntries = this.groups.reduce((n, g) => n + g.entries.length, 0);
 
-    return [
+    const cards: StatCard[] = [
       { icon: "pen-line", label: "今日闪念", value: String(memosToday), sublabel: "条", accent: true },
       { icon: "check-square", label: "今日计划", value: `${planDone}/${planTotal}`, sublabel: "已完成" },
-      { icon: "droplet", label: "今日习惯", value: `${habitsDone}/${activeHabits.length}`, sublabel: "已打卡" },
+    ];
+    if (showHabits) {
+      cards.push({ icon: "droplet", label: "今日打卡", value: `${habitsDone}/${activeHabits.length}`, sublabel: "已打卡" });
+    }
+    cards.push(
       { icon: "flame", label: "连续记录", value: String(this.computeStreak()), sublabel: "天" },
       { icon: "notebook-pen", label: "总条目", value: String(totalEntries), sublabel: `${this.groups.length} 天有记录` },
-    ];
+    );
+    return cards;
   }
 
   private computeExtendedStats(): StatCard[] {
@@ -390,15 +415,17 @@ export class DashboardPage extends Component {
     const tags = new Set<string>();
     allEntries.forEach(e => e.tags?.forEach(tag => tags.add(tag)));
 
-    const weekCheckins = this.checkinRows.filter(r => !r.skipped && r.date >= weekStart && r.date <= t).length;
-
-    return [
+    const cards: StatCard[] = [
       ...this.computeStats(),
       { icon: "calendar-days", label: "本周记录", value: String(weekEntries.length), sublabel: "条", accent: true },
       { icon: "check-check", label: "计划完成率", value: `${rate}%`, sublabel: `${doneTodos}/${allTodoCount} 项` },
       { icon: "hash", label: "标签使用", value: String(tags.size), sublabel: "个不同标签" },
-      { icon: "droplets", label: "本周打卡", value: String(weekCheckins), sublabel: "次" },
     ];
+    if (habitsEnabled(this.plugin.settings)) {
+      const weekCheckins = this.checkinRows.filter(r => !r.skipped && r.date >= weekStart && r.date <= t).length;
+      cards.push({ icon: "droplets", label: "本周打卡", value: String(weekCheckins), sublabel: "次" });
+    }
+    return cards;
   }
 }
 

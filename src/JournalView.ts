@@ -4,7 +4,7 @@ import { appendToSection, resolveSectionPath } from "./fileManager";
 import { createPriorityBadge, effectivePriority, PRIORITY_META, readAllJournalEntries, type PriorityLevel } from "./fileReader";
 import { openDateSelect } from "./dateSelect";
 import { openPlanSortSheet } from "./planSortSheet";
-import { DEFAULT_SETTINGS, getVisibleSections, type SectionConfig, type MoodOption } from "./settings";
+import { DEFAULT_SETTINGS, getVisibleSections, habitsEnabled, type SectionConfig, type MoodOption } from "./settings";
 import { ConfirmModal, TodayPanel } from "./TodayPanel";
 import { FilterPanel } from "./FilterPanel";
 import { MemoSearchModal, type SearchHit } from "./memoSearch";
@@ -14,9 +14,8 @@ import {
   activeDimensions,
   collectTags,
   emptyFilter,
-  isFilterActive,
   keywordMatch,
-  matchHabit,
+  matchEntry,
   type SectionFilter,
   type StatusFilter,
 } from "./filters";
@@ -30,23 +29,16 @@ import { createLiveEditor, type LiveEditor, type LiveEditorOptions } from "./liv
 import {
   loadHabits,
   readHabitFile,
-  createHabitFile,
-  updateHabitConfig,
-  deleteHabitFile,
   checkinHabit,
   recordRecentManualTime,
   isValidHHmm,
   deleteCheckinAt,
-  clearDayCheckins,
-  skipDay,
   removeSkip,
-  setCheckinNote,
   computeHabitStats,
   monthCalendarCells,
   lastOpenShift,
   fmtShiftDuration,
   dayCheckins,
-  daySkipped,
   isExecuteDay,
   trendBuckets,
   shiftAnchor,
@@ -681,10 +673,37 @@ export class HabitDetailModal extends Modal {
   }
 
   onOpen() {
+    /* 整页框沿用任务详情（.db-task-detail-modal 自带去原生帧 + 移动端全屏抽屉），只放宽尺寸。
+       addClass 每次只能接一个类名（Obsidian 的实现不拆空格，多类名会抛 DOMException） */
+    this.modalEl.addClass("db-task-detail-modal");
+    this.modalEl.addClass("db-detail-modal-frame");
+    /* 关闭改用自绘的左上「⌄」，清掉原生帧元素（标题栏 / 右上 ×），任务详情页同款兜底 */
+    const killNativeChrome = () => {
+      Array.from(this.modalEl.children).forEach(el => {
+        if (!el.classList.contains("modal-content")) el.remove();
+      });
+      this.containerEl
+        .querySelectorAll(".modal-close-button, .modal-header-button")
+        .forEach(el => el.remove());
+    };
+    killNativeChrome();
+    activeWindow.setTimeout(killNativeChrome, 60);
+
     const { contentEl } = this;
     contentEl.empty();
     contentEl.addClass("db-detail-modal");
-    contentEl.createEl("h3", { text: `${this.habit.icon} ${this.habit.name} · 打卡详情` });
+
+    // ── 顶栏（db-sub-* 共用）：左上「⌄ 收起」· 中「习惯名」 ──
+    const head = contentEl.createDiv({ cls: "db-sub-head" });
+    const closeBtn = head.createDiv({
+      cls: "db-sub-head-btn",
+      attr: { role: "button", tabindex: "0", "aria-label": "收起", title: "收起" },
+    });
+    setIcon(closeBtn, "chevron-down");
+    closeBtn.addEventListener("click", () => this.close());
+    head.createDiv({ cls: "db-sub-head-title", text: `${this.habit.icon} ${this.habit.name}` });
+    head.createDiv({ cls: "db-sub-head-spacer" });
+
     this.body = contentEl.createDiv({ cls: "db-detail-body" });
     // 窗口/屏幕宽度变化（旋转、分屏、桌面拖拽）时按新宽度重排列数
     this.onResize = debounce(() => {
@@ -1225,8 +1244,6 @@ export class DaybookView extends ItemView {
   private topbarEl: HTMLElement | null = null;
   private topbarRightEl: HTMLElement | null = null;
   private topbarActions: { icon: string; label: string; run: () => void; el?: HTMLElement }[] = [];
-  // 习惯章节：筛选只作用于习惯列表，重渲染入口由 renderHabitsTab 登记
-  private habitsRerender: (() => void) | null = null;
   /** 最近一次整页渲染的日期（YYYY-MM-DD）：切回标签页时用于检测跨天 */
   private renderedDate = moment().format("YYYY-MM-DD");
   /* ── 页内新页面：Dashboard 在本视图内部渲染（不走标签页系统），硬件返回键揭开 ── */
@@ -1598,7 +1615,6 @@ export class DaybookView extends ItemView {
 
     // 筛选面板改为浮层抽屉（见 openFilterPanel），不再占文档流
     this.filterPanel = null;
-    this.habitsRerender = null;
 
     // 单列页面：输入区 → 今日记录流
     const scroll = root.createDiv({ cls: "db-scroll" });
@@ -1777,10 +1793,8 @@ export class DaybookView extends ItemView {
       active?.type === "memos"
         ? [{ icon: "search", label: "搜索闪念", run: () => this.openMemoSearch(active) }]
         : active?.type === "plans"
-          ? [{ icon: "search", label: "搜索计划", run: () => this.openPlansSearch(active) }]
-          : active?.type === "habits"
-            ? [{ icon: "search", label: "搜索习惯", run: () => this.openHabitSearch(active) }]
-            : active?.type === "drama"
+          ? [{ icon: "search", label: "搜索待办", run: () => this.openPlansSearch(active) }]
+          : active?.type === "drama"
               ? [{ icon: "search", label: "搜索追剧", run: () => this.openDramaSearch(active) }]
               : active?.type === "ledger"
                 ? [{ icon: "arrow-left-right", label: "切换页面", run: () => this.openLedgerPageMenu() }]
@@ -1880,6 +1894,17 @@ export class DaybookView extends ItemView {
       this.applyTopbarInset();
       this.fitTopbar();
     });
+  }
+
+  /**
+   * 手机端二级页（记账的记录编辑 / 交易列表 / 日历 / 资产 / 设置子页 / 报表下钻 /
+   * 图标选择 / 分类管理，及追剧属性编辑）打开时收起章节顶栏：页内的「⌄ 收起」
+   * 顶栏直接贴到屏幕最顶（状态栏正下方），与任务详情的全屏抽屉一致。
+   * 仅手机端生效（桌面端顶栏常驻）；二级页关闭或切章节时由渲染回调复原。
+   */
+  private syncTopbarForSubpage(): void {
+    const editing = !!(this.ledgerPage?.isSubpageOpen() || this.dramaPage?.isEditing());
+    this.topbarEl?.toggleClass("is-subpage-hidden", Platform.isMobileApp && editing);
   }
 
   /**
@@ -2054,21 +2079,15 @@ export class DaybookView extends ItemView {
       onRequestClose: () => this.closeFilterPanel(),
     });
     this.updateFilterBadge();
-    // 习惯章节重渲染列表以回填结果数；其余章节重跑记录流刷新计数
-    if (section.type === "habits") this.habitsRerender?.();
-    else void this.todayPanel?.refresh(section.id);
+    void this.todayPanel?.refresh(section.id);
   }
 
-  /** 条件变化 → 重跑本章节筛选（记录流 or 习惯列表） */
+  /** 条件变化 → 重跑本章节筛选（打卡并入计划后统一走记录流刷新，打卡区随之重算） */
   private applyFilter(): void {
     const section = this._currentSection;
     if (!section) return;
     const filter = this.getFilter(section.id);
     this.updateFilterBadge();
-    if (section.type === "habits") {
-      this.habitsRerender?.();
-      return;
-    }
     if (this.todayPanel) {
       this.todayPanel.filter = filter;
       void this.todayPanel.refresh(section.id);
@@ -2092,10 +2111,10 @@ export class DaybookView extends ItemView {
     } else badge?.remove();
   }
 
-  /** 习惯/记账/追剧章节的数据在 habits/*.md、记账/ 目录与 drama/shows.md 里，不展示日记的今日记录流 */
+  /** 记账/追剧章节的数据在 记账/ 目录与 drama/shows.md 里，不展示日记的今日记录流 */
   private syncHabitStreamVisibility(): void {
     const t = this._currentSection?.type;
-    const hide = t === "habits" || t === "ledger" || t === "drama";
+    const hide = t === "ledger" || t === "drama";
     this.todayHeadEl?.toggleClass("is-hidden", hide);
     this.todayHostEl?.toggleClass("is-hidden", hide);
   }
@@ -2157,6 +2176,11 @@ export class DaybookView extends ItemView {
      安卓返回键通过哨兵历史揭开本页。期间写过文件的话，关闭时整页重建，
      让当前章节立即读到新数据（习惯列表、今日记录流、记账/追剧都会重新加载）。 */
   openAiPage(): void {
+    /* 设置了独立面板（桌面端）：本入口改开右侧栏面板，页内不再重复铺一份 */
+    if (Platform.isDesktopApp && this.plugin.settings.aiPanelRight) {
+      void this.plugin.openAiPanel();
+      return;
+    }
     if (this.aiEl) return;
     const root = this.containerEl.children[1] as HTMLElement;
     this.closeFilterPanel();
@@ -2308,9 +2332,67 @@ export class DaybookView extends ItemView {
     this.openEntrySearch(section);
   }
 
-  /** 计划：与闪念同一套记录流搜索，只是占位文案按章节区分 */
+  /**
+   * 计划：搜任务与打卡（打卡已并入计划章节）。任务与闪念同一套记录流口径，
+   * 习惯按名称与打卡备注命中（沿用原习惯搜索的展示信息），确认后写回章节筛选。
+   */
   private openPlansSearch(section: SectionConfig) {
-    this.openEntrySearch(section, "搜索计划或任务，空格分隔多个关键词");
+    const f = this.getFilter(section.id);
+    const status: StatusFilter = f.status === "archived" ? "archived" : "active";
+    new MemoSearchModal(this.app, {
+      plugin: this.plugin,
+      section,
+      initialKeyword: f.q,
+      initialQuick: f.quick,
+      placeholder: "搜索任务或打卡，空格分隔多个关键词",
+      load: async (keyword, quick): Promise<{ hits: SearchHit[] }> => {
+        const today = moment().format("YYYY-MM-DD");
+        // 任务：与默认记录流搜索同口径（matchEntry + 快捷 pills 实时预览）
+        const groups = await readAllJournalEntries(this.app, this.plugin.settings, new Set([section.id]));
+        const filter: SectionFilter = { ...f, q: keyword.trim(), quick };
+        const taskHits: SearchHit[] = groups
+          .flatMap(g => g.entries)
+          .filter(e => matchEntry(e, filter, today))
+          .map(e => ({
+            id: e.id,
+            date: e.date === today ? (e.time ?? "今天") : e.date.slice(5),
+            text: e.text.replace(/#/g, "＃").slice(0, 80),
+          }));
+        // 打卡：搜习惯名与打卡备注
+        const habitHits: SearchHit[] = [];
+        if (habitsEnabled(this.plugin.settings)) {
+          const data = await loadHabits(this.app, this.plugin.settings);
+          data.forEach(d => {
+            const h = d.config;
+            if ((h.archived ? "archived" : "active") !== status) return;
+            const doneRows = d.rows.filter(r => !r.skipped);
+            if (keyword) {
+              const notes = doneRows.filter(r => r.note).map(r => `${r.date} ${r.note}`).join("\n");
+              if (!keywordMatch(`${h.icon} ${h.name}\n${notes}`, keyword)) return;
+            }
+            const byDateDesc = (a: CheckinRow, b: CheckinRow) => b.date.localeCompare(a.date);
+            const last = doneRows.slice().sort(byDateDesc)[0];
+            const hitNote = keyword ? doneRows.filter(r => r.note && keywordMatch(r.note, keyword)).sort(byDateDesc)[0] : null;
+            habitHits.push({
+              id: h.id,
+              date: last ? last.date.slice(5) : "",
+              text: `${h.icon || ""} ${h.name}`.trim(),
+              meta: [
+                hitNote ? `${hitNote.date.slice(5)} ${hitNote.note}` : "",
+                doneRows.length ? `累计 ${doneRows.length} 次` : "还没有打卡",
+              ].filter(Boolean).join(" · "),
+            });
+          });
+        }
+        return { hits: [...taskHits, ...habitHits] };
+      },
+      onApply: (keyword, quick) => {
+        f.q = keyword.trim();
+        f.quick = quick;
+        this.applyFilter();
+        if (this.filterOpen) void this.openFilterPanel();
+      },
+    }).open();
   }
 
   /** 记录流章节（闪念 / 计划）共用：确认后把关键词与快捷筛选写回章节筛选 */
@@ -2325,54 +2407,6 @@ export class DaybookView extends ItemView {
       onApply: (keyword, quick) => {
         f.q = keyword.trim();
         f.quick = quick;
-        this.applyFilter();
-        if (this.filterOpen) void this.openFilterPanel();
-      },
-    }).open();
-  }
-
-  /** 习惯：搜习惯名与打卡备注，确认后把关键词写回章节筛选（列表按关键词过滤） */
-  private openHabitSearch(section: SectionConfig) {
-    const f = this.getFilter(section.id);
-    const status: StatusFilter = f.status === "archived" ? "archived" : "active";
-    new MemoSearchModal(this.app, {
-      plugin: this.plugin,
-      section,
-      initialKeyword: f.q,
-      placeholder: "搜索习惯名或打卡备注",
-      unit: "个习惯",
-      pills: [],
-      filterable: false,
-      load: async (keyword): Promise<{ hits: SearchHit[] }> => {
-        const q = keyword.trim();
-        const data = await loadHabits(this.app, this.plugin.settings);
-        const hits: SearchHit[] = [];
-        data.forEach(d => {
-          const h = d.config;
-          if ((h.archived ? "archived" : "active") !== status) return;
-          const doneRows = d.rows.filter(r => !r.skipped);
-          if (q) {
-            const notes = doneRows.filter(r => r.note).map(r => `${r.date} ${r.note}`).join("\n");
-            if (!keywordMatch(`${h.icon} ${h.name}\n${notes}`, q)) return;
-          }
-          const byDateDesc = (a: CheckinRow, b: CheckinRow) => b.date.localeCompare(a.date);
-          const last = doneRows.slice().sort(byDateDesc)[0];
-          const hitNote = q ? doneRows.filter(r => r.note && keywordMatch(r.note, q)).sort(byDateDesc)[0] : null;
-          hits.push({
-            id: h.id,
-            date: last ? last.date.slice(5) : "",
-            text: `${h.icon || ""} ${h.name}`.trim(),
-            meta: [
-              hitNote ? `${hitNote.date.slice(5)} ${hitNote.note}` : "",
-              doneRows.length ? `累计 ${doneRows.length} 次` : "还没有打卡",
-            ].filter(Boolean).join(" · "),
-          });
-        });
-        return { hits };
-      },
-      onApply: (keyword) => {
-        f.q = keyword.trim();
-        f.quick = [];
         this.applyFilter();
         if (this.filterOpen) void this.openFilterPanel();
       },
@@ -2429,7 +2463,6 @@ export class DaybookView extends ItemView {
 
   private renderTabContent(container: HTMLElement, section: SectionConfig) {
     if (section.type === "plans") this.renderPlansTab(container, section);
-    else if (section.type === "habits") this.renderHabitsTab(container, section);
     else if (section.type === "ledger") void this.renderLedgerTab(container);
     else if (section.type === "drama") void this.renderDramaTab(container);
     else this.renderMemosTab(container, section);
@@ -2446,8 +2479,9 @@ export class DaybookView extends ItemView {
       if (this._currentSection?.type !== "ledger") return;
       const lbl = this.topbarEl?.querySelector(".db-section-trigger-label");
       if (lbl) lbl.setText(`${this._currentSection.label} · ${t}`);
-      // 每次记账页渲染（含编辑二级页进出）都会走这里：顺路同步回顶钮显隐
+      // 每次记账页渲染（含编辑二级页进出）都会走这里：顺路同步回顶钮显隐与顶栏收起
       this.scrollTopBtn?.sync();
+      this.syncTopbarForSubpage();
     };
     await this.ledgerPage.mount();
   }
@@ -2458,283 +2492,12 @@ export class DaybookView extends ItemView {
     container.addClass("db-drama-tab");
     this.dramaPage?.destroy();
     this.dramaPage = new DramaPage(this.app, this.plugin, container);
-    // 追剧每次渲染（含编辑二级页进出）通知回顶钮同步显隐
-    this.dramaPage.onRendered = () => this.scrollTopBtn?.sync();
+    // 追剧每次渲染（含编辑二级页进出）通知回顶钮同步显隐 + 顶栏收起
+    this.dramaPage.onRendered = () => {
+      this.scrollTopBtn?.sync();
+      this.syncTopbarForSubpage();
+    };
     await this.dramaPage.mount();
-  }
-
-  /** 习惯打卡：主界面增删改 + 单次/多次打卡 + 休息日态（时间在详情页悬浮显示） */
-  private async renderHabitsTab(container: HTMLElement, section: SectionConfig) {
-    container.empty();
-    container.addClass("db-habits-tab");
-
-    const todayStr = moment().format("YYYY-MM-DD");
-    /** 跨天保护：动作发生的那一刻现取"今天"，视图开过夜时避免把打卡写到昨天 */
-    const nowToday = () => moment().format("YYYY-MM-DD");
-    const rerender = () => { void this.renderHabitsTab(container, section); };
-    this.habitsRerender = rerender;
-    const f = this.getFilter(section.id);
-
-    // 头部：仅新建习惯入口（章节名已由顶栏标题胶囊展示，不再重复大标题）
-    const head = container.createDiv({ cls: "db-habits-head" });
-
-    let data: HabitData[] = [];
-    try {
-      data = await loadHabits(this.app, this.plugin.settings);
-      // 视图可能已重建（容器被替换），延迟回调前校验
-      if (!container.isConnected) return;
-    } catch (e) {
-      container.createDiv({ cls: "db-habits-empty", text: "读取习惯文件失败，请检查日记目录设置" });
-      return;
-    }
-
-    const addBtn = makeActivatable(head.createDiv({
-      cls: "db-habits-add",
-      attr: { "aria-label": "新建习惯" },
-    }), "新建习惯");
-    setIcon(addBtn.createSpan({ cls: "db-habits-add-icon" }), "plus");
-    addBtn.createSpan({ text: "新建习惯" });
-    addBtn.addEventListener("click", () => {
-      if (data.filter(d => !d.config.archived).length >= 8) {
-        new Notice("最多添加 8 个习惯");
-        return;
-      }
-      new HabitEditModal(this.app, null, async (draft) => {
-        try {
-          await createHabitFile(this.app, this.plugin.settings, draft);
-        } catch (e) {
-          new Notice("创建习惯失败，请检查日记目录设置");
-          return;
-        }
-        rerender();
-      }).open();
-    });
-
-    // 默认只列未归档的习惯；筛选面板里可切到「已归档」
-    const status: StatusFilter = f.status === "archived" ? "archived" : "active";
-    const rowsOf = (id: string) => data.find(d => d.config.id === id)?.rows ?? [];
-    const computeHabits = () => data
-      .map(d => d.config)
-      .filter(h => matchHabit(h, rowsOf(h.id), { ...f, status }, todayStr));
-    let habits = computeHabits();
-    this.filterPanel?.setCount(habits.length, 0);
-    if (habits.length === 0) {
-      container.createDiv({
-        cls: "db-habits-empty",
-        text: isFilterActive(f)
-          ? "没有符合筛选条件的习惯，放宽状态或日期试试～"
-          : "还没有习惯，点右上角「新建习惯」添加第一个吧～",
-      });
-      return;
-    }
-
-    const list = container.createDiv({ cls: "db-habits-list" });
-
-    const refreshAll = () => {
-      void (async () => {
-        try {
-          data = await loadHabits(this.app, this.plugin.settings);
-          if (!list.isConnected) return;
-          // 归档/取消归档会改变可见集合，过滤列表必须重算
-          habits = computeHabits();
-          this.filterPanel?.setCount(habits.length, 0);
-          renderAll();
-        } catch (e) { /* ignore */ }
-      })();
-    };
-
-    const nextExecuteLabel = (habit: HabitConfig): string => {
-      for (let i = 1; i <= 7; i++) {
-        const d = moment().add(i, "days");
-        if (isExecuteDay(habit, d.format("YYYY-MM-DD"))) {
-          return i === 1 ? "明天（周" + WEEKDAY_CN[d.isoWeekday() - 1] + "）"
-            : `周${WEEKDAY_CN[d.isoWeekday() - 1]}`;
-        }
-      }
-      return "下个执行日";
-    };
-
-    const renderAll = () => {
-      list.empty();
-      habits.forEach(habitConfig => {
-        const habit = habitConfig;
-        const rows = data.find(d => d.config.id === habit.id)?.rows ?? [];
-        const target = Math.max(1, habit.timesPerDay || 1);
-        const times = dayCheckins(rows, habit.id, todayStr);
-        const count = times.length;
-        const done = count >= target;
-        const skipped = daySkipped(rows, habit.id, todayStr);
-        const resting = !isExecuteDay(habit, todayStr);
-        const todayRows = rows.filter(r => r.habitId === habit.id && r.date === todayStr);
-        const note = todayRows[todayRows.length - 1]?.note;
-        // 上下班型：当前班次状态（进行中 / 未打上班卡 / 已下班），跨天班次特别标注
-        const openShift = habit.attendance ? lastOpenShift(rows, habit.id) : null;
-        const attendanceStatus = openShift
-          ? (openShift.inDate === todayStr
-            ? `上班中 ${openShift.inTime} · 今日 ${count}/${target}`
-            : `${openShift.inDate.slice(5)} ${openShift.inTime} 班次进行中`)
-          : done
-            ? `已下班 · 今日 ${count}/${target}`
-            : `未打上班卡 · 今日 ${count}/${target}`;
-
-        const card = list.createDiv({
-          cls: `db-habit-row${done ? " checked" : ""}${skipped ? " skipped" : ""}${resting ? " rest-day" : ""}`,
-        });
-        card.style.setProperty("--habit-color", habit.color);
-
-        // 左侧信息区：点击打开习惯详情（热力图 + 趋势）
-        const left = makeActivatable(card.createDiv({ cls: "db-habit-row-left" }), `查看 ${habit.name} 的打卡详情`);
-        left.createDiv({ cls: "db-habit-row-icon", text: habit.icon });
-        const nameWrap = left.createDiv({ cls: "db-habit-row-name-wrap" });
-        nameWrap.createSpan({ cls: "db-habit-row-name", text: habit.name });
-        nameWrap.createSpan({
-          cls: "db-habit-row-target",
-          text: resting
-            ? `今日休息 · ${(habit.executeDays ?? []).map(d => "周" + WEEKDAY_CN[d - 1]).join("/")}执行`
-            : habit.attendance
-              ? attendanceStatus
-              : target > 1
-                ? `每日 ${target} 次 · 今日 ${count}/${target}`
-                : `每日 1 次 · ${done ? "已打卡" : skipped ? "今日跳过" : "未打卡"}`,
-        });
-        left.addEventListener("click", () => {
-          new HabitDetailModal(this.app, this.plugin, habit, refreshAll).open();
-        });
-
-        // 打卡按钮：休息日提示；单次=圆圈切换，多次=+1 计数
-        const check = makeActivatable(card.createDiv({
-          cls: `db-habit-check${done ? " done" : ""}`,
-          attr: { "aria-label": resting ? `${habit.name} 今日休息` : target === 1 ? (done ? "取消今日打卡" : "今日打卡") : `为 ${habit.name} 再打一次卡` },
-        }));
-        if (target === 1) {
-          check.createSpan({ cls: "db-habit-check-dot" });
-        } else {
-          check.createSpan({ cls: "db-habit-check-plus", text: "+1" });
-          check.createSpan({ cls: "db-habit-check-count", text: `${count}/${target}` });
-        }
-        check.addEventListener("click", async () => {
-          // 过天检测：界面还停在昨天时，整页按新的一天重渲染（旧计数不可信，不执行动作）
-          if (nowToday() !== todayStr) {
-            rerender();
-            new Notice("ℹ️ 已跨入新的一天，界面已按今天刷新");
-            return;
-          }
-          if (resting) {
-            new Notice(`🌙 ${habit.name} 今日休息，下个执行日是${nextExecuteLabel(habit)}`);
-            return;
-          }
-          try {
-            if (target === 1 && done) {
-              await clearDayCheckins(this.app, habit, todayStr);
-              new Notice("↩️ 已取消今日打卡");
-              refreshAll();
-            } else if (habit.attendance) {
-              // 上下班型：先选班次角色与时刻（默认按顺序推断 / 常用时间一键），再落记录
-              new CheckinTimeModal(this.app, habit, todayStr, rows, async (t, role) => {
-                if (count + 1 >= target) this.plugin.feedback.notify();
-                const time = await checkinHabit(this.app, habit, nowToday(), t, role);
-                const n = count + 1;
-                new Notice(n >= target
-                  ? `✅ ${habit.name} ${time} · 今日已达标（${n}/${target}）`
-                  : `✅ ${habit.name} ${time}（${n}/${target}）`);
-                refreshAll();
-              }).open();
-            } else {
-              // 手势内先给反馈：多次打卡只在补满当日目标（含超出）时响
-              if (count + 1 >= target) this.plugin.feedback.notify();
-              const t = await checkinHabit(this.app, habit, todayStr);
-              const n = count + 1;
-              new Notice(n >= target
-                ? `✅ ${habit.name} ${t} · 今日已达标（${n}/${target}）`
-                : `✅ ${habit.name} ${t}（${n}/${target}）`);
-              refreshAll();
-            }
-          } catch (e) {
-            new Notice("打卡失败，请检查日记目录设置");
-          }
-        });
-
-        // ⋯ 菜单：跳过 / 备注 / 清空 / 编辑 / 删除
-        const more = makeActivatable(card.createDiv({
-          cls: `db-habit-more${note ? " has-note" : ""}`,
-          attr: { "aria-label": `${habit.name} 更多操作` },
-        }), "更多操作");
-        setIcon(more, "more-horizontal");
-        more.addEventListener("click", (e: MouseEvent) => {
-          e.stopPropagation();
-          // 过天检测：菜单里的"今天"操作（跳过/备注/清空）都按渲染日期执行，过天先重渲染
-          if (nowToday() !== todayStr) {
-            rerender();
-            new Notice("ℹ️ 已跨入新的一天，界面已按今天刷新");
-            return;
-          }
-          const menu = new Menu();
-          if (!resting) {
-            if (skipped) {
-              menu.addItem(mi => mi.setIcon("undo-2").setTitle("取消跳过").onClick(async () => {
-                await removeSkip(this.app, habit, todayStr);
-                refreshAll();
-              }));
-            } else {
-              menu.addItem(mi => mi.setIcon("skip-forward").setTitle("跳过今天（不中断连续）").onClick(async () => {
-                await skipDay(this.app, habit, todayStr);
-                new Notice("🚫 今日已跳过（不计入连续）");
-                refreshAll();
-              }));
-            }
-          }
-          menu.addItem(mi => mi.setIcon("pencil").setTitle(note ? `修改备注：${note}` : "添加今日备注").onClick(() => {
-            new HabitNoteModal(this.app, habit, todayStr, note ?? "", async (noteText) => {
-              await setCheckinNote(this.app, habit, todayStr, noteText);
-              refreshAll();
-            }).open();
-          }));
-          if (count > 0) {
-            menu.addItem(mi => mi.setIcon("eraser").setTitle("清空今日打卡").onClick(async () => {
-              await clearDayCheckins(this.app, habit, todayStr);
-              refreshAll();
-            }));
-          }
-          menu.addItem(mi => mi
-            .setIcon(habit.archived ? "archive-restore" : "archive")
-            .setTitle(habit.archived ? "取消归档（恢复每日展示）" : "归档习惯（不再每日展示）")
-            .onClick(async () => {
-              const toArchived = !habit.archived;
-              try {
-                await updateHabitConfig(this.app, habit, { archived: toArchived });
-              } catch (e) {
-                new Notice("操作失败，请检查日记目录设置");
-                return;
-              }
-              new Notice(toArchived
-                ? `📦 ${habit.name} 已归档，可在筛选「已归档」中查看`
-                : `↩️ ${habit.name} 已取消归档`);
-              refreshAll();
-            }));
-          menu.addItem(mi => mi.setIcon("sliders-horizontal").setTitle("编辑习惯").onClick(() => {
-            new HabitEditModal(this.app, habit, async (draft) => {
-              try {
-                await updateHabitConfig(this.app, habit, draft);
-              } catch (e) {
-                new Notice("保存失败");
-                return;
-              }
-              rerender();
-            }).open();
-          }));
-          menu.addItem(mi => mi.setIcon("trash-2").setTitle("删除习惯").onClick(() => {
-            new ConfirmModal(this.app, "删除习惯",
-              `确定删除「${habit.icon} ${habit.name}」吗？习惯文件将移入回收站。`,
-              "删除", () => {
-                void deleteHabitFile(this.app, habit).then(rerender).catch(() => new Notice("删除失败"));
-              }).open();
-          }));
-          menu.showAtMouseEvent(e);
-        });
-      });
-    };
-
-    renderAll();
   }
 
   /** 根据当前文本刷新"已识别标签"预览 */

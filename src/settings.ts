@@ -8,8 +8,13 @@ import { testAiConnection } from "./aiClient";
 /** 视图默认打开位置：left=左侧边栏（默认）/ main=主窗口新标签页 / right=右侧边栏 */
 export type OpenLocation = "left" | "main" | "right";
 
-/** 章节渲染类型：memos=闪念（快速记录，支持 Markdown/双链/标签）, plans=待办计划, habits=习惯打卡, ledger=记账, drama=追剧 */
-export type SectionType = "memos" | "plans" | "habits" | "ledger" | "drama";
+/**
+ * 章节渲染类型：memos=闪念（快速记录，支持 Markdown/双链/标签）, plans=待办（todo，计划 + 打卡
+ * 两种待办的综合显示名；内部键保持 plans 不变）, ledger=记账, drama=追剧。
+ * 习惯打卡不再是独立章节类型：作为待办章节的子功能渲染（列表顶部「打卡」组），
+ * 数据仍在 habits 文件夹（Daybook/habits/<习惯名>.md），旧 habits 章节启动时自动移除。
+ */
+export type SectionType = "memos" | "plans" | "ledger" | "drama";
 
 /** 动态章节配置 */
 export interface SectionConfig {
@@ -37,7 +42,10 @@ export interface MoodOption {
   label: string;
 }
 
-/** 章节类型开关：整体关闭某类型（闪念/待办计划/习惯打卡/记账/追剧），该类型的所有章节不渲染 */
+/**
+ * 章节类型开关：整体关闭某类型（闪念/待办/记账/追剧），该类型的所有章节不渲染。
+ * habits 不再是章节类型，这里保留为「待办内打卡」子功能总开关（关闭后待办页不显示打卡组）。
+ */
 export interface TypeToggles {
   memos: boolean;
   plans: boolean;
@@ -49,6 +57,11 @@ export interface TypeToggles {
 /** 类型是否启用（undefined 视为启用） */
 export function isTypeEnabled(settings: DaybookSettings, type: SectionType): boolean {
   return settings.typeEnabled?.[type] !== false;
+}
+
+/** 「待办内打卡」子功能是否启用（undefined 视为启用；关闭后待办页不显示打卡组与打卡筛选维度） */
+export function habitsEnabled(settings: DaybookSettings): boolean {
+  return settings.typeEnabled?.habits !== false;
 }
 
 /* ── AI 助手：第三方厂商预设 ──
@@ -146,7 +159,7 @@ export interface DaybookSettings {
   todoCompletionDisplay: "duration" | "time" | "both"; // 已完成任务显示：耗时/完成时间/两者
   showMediumPriorityBadge: boolean;         // 是否显示普通等级（Ⅱ）徽标，默认隐藏
   reviewState: ReviewViewState;             // 计划视图偏好（分组 / 排序 / 已完成与详细的显隐）
-  typeEnabled: TypeToggles;                 // 章节类型开关（闪念/待办计划/习惯打卡）
+  typeEnabled: TypeToggles;                 // 章节类型开关（闪念/待办/打卡打卡子开关）
   habits?: LegacyHabitDef[];               // 仅作旧数据读取（v4.3 起习惯存 habits/*.md，迁移后清空）
   habitsMigratedV2?: boolean;              // 旧习惯数据已迁移为"每习惯一个 md 文件"
   // v4.4 新增：移动端完成反馈
@@ -164,11 +177,13 @@ export interface DaybookSettings {
   rootFolderMigratedV1?: boolean;   // 旧数据目录（Daily/ 等）已整体迁入 Daybook/
   dramaMigratedV2?: boolean;        // 追剧 shows.json 已迁移为 shows.md（一次性）
   habitKeysMigratedV1?: boolean;    // 习惯 frontmatter 英文键已改写为中文键（一次性）
+  habitsMergedIntoPlansV1?: boolean; // 习惯打卡章节已并入计划章节（旧 type=habits 章节已移除，一次性）
   // v6 AI 助手（页内聊天，帮助写入各类型源文件）
   aiProvider?: AiProviderId;        // 厂商预设；缺省 DeepSeek
   aiBaseUrl?: string;               // 覆盖厂商默认地址；空 = 用预设
   aiModel?: string;                 // 覆盖厂商默认模型；空 = 用预设
   aiApiKey?: string;                // 第三方 API Key（存在 data.json 内，仅本机）
+  aiPanelRight?: boolean;           // AI 助手在右侧栏独立面板打开（桌面端；默认关 = 日记视图页内）
 }
 
 /** 数据根与记账默认（所有类型默认目录统一在 Daybook/ 下） */
@@ -188,16 +203,9 @@ export const DEFAULT_SETTINGS: DaybookSettings = {
     },
     {
       id: "plans",
-      name: "计划",
+      name: "待办",
       sections: [
-        { id: "plans", emoji: "\u{1F4C5}", label: "计划", type: "plans", placeholder: "添加待办，如：本周五完成报告", enabled: true },
-      ],
-    },
-    {
-      id: "habits",
-      name: "习惯",
-      sections: [
-        { id: "habits", emoji: "\u{1F4A7}", label: "习惯打卡", type: "habits", placeholder: "", enabled: true },
+        { id: "plans", emoji: "\u{1F4C5}", label: "待办", type: "plans", placeholder: "添加待办，如：本周五完成报告", enabled: true },
       ],
     },
   ],
@@ -248,11 +256,10 @@ export const MAX_CUSTOM_MOODS = 8;
 /** 章节数量上限 */
 export const MAX_SECTIONS = 8;
 
-/** 章节类型信息 */
+/** 章节类型信息（可新建的章节类型；习惯打卡已并入计划章节，不再是独立类型） */
 export const SECTION_TYPE_INFO: Record<SectionType, { label: string; emoji: string; desc: string }> = {
   memos: { label: "闪念", emoji: "⚡", desc: "快速记录，支持加粗/删除线/双链/图片/标签" },
-  plans: { label: "待办计划", emoji: "\u{1F4C5}", desc: "待办输入 + 日期提取 + 优先级 + 子任务" },
-  habits: { label: "习惯打卡", emoji: "\u{1F4A7}", desc: "每习惯一个 md（默认 Daybook/habits/习惯名.md，可手动编辑）· 详情页含打卡月历 + 周/月/年趋势图" },
+  plans: { label: "待办", emoji: "\u{1F4C5}", desc: "计划 + 打卡的综合类型：待办输入 + 日期提取 + 优先级 + 子任务 + 打卡" },
   ledger: { label: "记账", emoji: "\u{1F4B0}", desc: "记一笔/视图/资产/预算/统计/报表/设置 七页 · 数据存 hledger journal（默认 Daybook/记账/，后缀可在设置中改）" },
   drama: { label: "追剧", emoji: "\u{1F4FA}", desc: "剧集卡片列表 + 页内编辑 · 数据存 Daybook/drama/shows.md（中文键值 + 笔记区，不写日记正文）" },
 };
@@ -412,8 +419,8 @@ export class DaybookSettingTab extends PluginSettingTab {
     });
 
     new Setting(gStorage)
-      .setName("日记文件夹（闪念 / 计划默认位置）")
-      .setDesc("闪念/计划存放的文件夹")
+      .setName("日记文件夹（闪念 / 待办默认位置）")
+      .setDesc("闪念/待办存放的文件夹")
       .addText(text => text
         .setPlaceholder("Daybook（默认）")
         .setValue(this.plugin.settings.diaryFolder)
@@ -485,6 +492,16 @@ export class DaybookSettingTab extends PluginSettingTab {
       cls: "db-settings-hint",
       text: "入口在章节顶栏「···」→ AI 助手：写入先确认后落盘，查询只读。详见 README。",
     });
+
+    new Setting(gAi)
+      .setName("AI 助手在右侧栏打开")
+      .setDesc("「···」→ AI 助手 改为停靠右侧边栏的独立面板；仅桌面端，手机端仍在页内。命令「切换 AI 助手侧栏面板」不受此设置影响。")
+      .addToggle(toggle => toggle
+        .setValue(this.plugin.settings.aiPanelRight === true)
+        .onChange(async value => {
+          this.plugin.settings.aiPanelRight = value;
+          await save();
+        }));
 
     let aiBaseText: TextComponent | null = null;
     let aiModelText: TextComponent | null = null;
@@ -585,8 +602,7 @@ export class DaybookSettingTab extends PluginSettingTab {
 
     const TYPE_TOGGLES: { key: SectionType; label: string; desc: string }[] = [
       { key: "memos", label: "⚡ 闪念类型", desc: "关闭后隐藏所有闪念章节及其记录" },
-      { key: "plans", label: "📅 待办计划类型", desc: "关闭后隐藏所有计划章节及其任务" },
-      { key: "habits", label: "💧 习惯打卡类型", desc: "关闭后隐藏所有习惯章节" },
+      { key: "plans", label: "📅 待办类型", desc: "关闭后隐藏所有待办章节及其任务" },
       { key: "ledger", label: "💰 记账类型", desc: "关闭后隐藏所有记账章节" },
       { key: "drama", label: "\u{1F4FA} 追剧类型", desc: "关闭后隐藏所有追剧章节" },
     ];
@@ -602,6 +618,18 @@ export class DaybookSettingTab extends PluginSettingTab {
             refreshView();
           }));
     });
+
+    // 「待办内打卡」：打卡已并入待办章节，这是子功能总开关（不再是章节类型）
+    new Setting(gPanels)
+      .setName("⏱ 待办内打卡")
+      .setDesc("关闭后待办页不显示打卡区与打卡筛选")
+      .addToggle(toggle => toggle
+        .setValue(habitsEnabled(this.plugin.settings))
+        .onChange(async value => {
+          this.plugin.settings.typeEnabled.habits = value;
+          await save();
+          refreshView();
+        }));
 
     const panelList = gPanels.createDiv({ cls: "db-set-list" });
     const totalSections = () => this.plugin.settings.panels.reduce((n, p) => n + p.sections.length, 0);
