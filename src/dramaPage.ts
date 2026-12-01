@@ -273,7 +273,7 @@ export class DramaPage {
       .filter(s => !q || keywordMatch(this.showSearchText(s), q))
       .map((s): SearchHit => ({
         id: s.id,
-        date: moment(s.updatedAt).format("YYYY-MM-DD").slice(5),
+        date: moment(s.updatedAt).format("YYYY-MM-DD"),
         text: s.title,
         meta: [
           s.originalName,

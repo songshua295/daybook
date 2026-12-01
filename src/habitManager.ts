@@ -1055,7 +1055,7 @@ export interface TrendBucket {
 }
 
 export interface TrendResult {
-  rangeLabel: string; // 如 "9月14日 - 9月20日" / "2026 年 9 月" / "2026 年"
+  rangeLabel: string; // 如 "2026-11-30 - 2026-12-06" / "2026-11" / "2026"
   buckets: TrendBucket[];
 }
 
@@ -1093,11 +1093,11 @@ export function trendBuckets(
     const buckets: TrendBucket[] = [];
     for (let i = 0; i < 7; i++) {
       const d = start.clone().add(i, "days");
-      buckets.push(dayBucket(d.format("YYYY-MM-DD"), WEEKDAY_CN[i], d.format("M月D日")));
+      buckets.push(dayBucket(d.format("YYYY-MM-DD"), WEEKDAY_CN[i], d.format("YYYY-MM-DD")));
     }
     const end = start.clone().add(6, "days");
     return {
-      rangeLabel: `${start.format("M月D日")} - ${end.format("M月D日")}`,
+      rangeLabel: `${start.format("YYYY-MM-DD")} - ${end.format("YYYY-MM-DD")}`,
       buckets,
     };
   }
@@ -1108,9 +1108,9 @@ export function trendBuckets(
     const buckets: TrendBucket[] = [];
     for (let d = 1; d <= days; d++) {
       const day = m.clone().date(d);
-      buckets.push(dayBucket(day.format("YYYY-MM-DD"), String(d), day.format("M月D日")));
+      buckets.push(dayBucket(day.format("YYYY-MM-DD"), String(d), day.format("YYYY-MM-DD")));
     }
-    return { rangeLabel: m.format("YYYY 年 M 月"), buckets };
+    return { rangeLabel: m.format("YYYY-MM"), buckets };
   }
 
   // year：12 个月桶，rate = 达标天数 / 应打卡天数
@@ -1139,7 +1139,7 @@ export function trendBuckets(
       met: expected > 0 && metDays >= expected,
     });
   }
-  return { rangeLabel: y.format("YYYY 年"), buckets };
+  return { rangeLabel: y.format("YYYY"), buckets };
 }
 
 /** 周维度锚点日期平移（dimension 步长翻页） */

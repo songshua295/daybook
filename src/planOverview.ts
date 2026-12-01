@@ -202,7 +202,7 @@ export function planDueLabel(dueDate: string, today: string): string {
   if (diff === 1) return "明天";
   if (diff < 0) return `${Math.abs(diff)}天前`;
   if (diff <= 7) return `${diff}天后`;
-  return `${mm}月${dd}日`;
+  return `${yy}-${String(mm).padStart(2, "0")}-${String(dd).padStart(2, "0")}`;
 }
 
 /** 截止日是否已逾期（不含今天） */

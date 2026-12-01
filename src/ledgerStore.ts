@@ -46,7 +46,7 @@ export interface LedgerRecord {
   other: string;             // 其他
   files: string[];           // 附件（wiki 链接/路径）
   createdAt: number;
-  clock?: string;            // HH:mm（批量导入时保留原账单里的时间，用于同日排序与展示）
+  clock?: string;            // HH:mm[:ss]（批量导入时保留原账单里的时间，带秒则保留到秒，用于同日排序、展示与重复判定）
   importBatchId?: string;    // 属于哪一次「批量导入」，可在导入记录里整批撤销
 }
 

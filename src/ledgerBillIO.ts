@@ -488,7 +488,7 @@ export function parseAmount(v: any): number | null {
   return isFinite(n) ? round2(Math.abs(n)) : null;
 }
 
-/** Excel 日期序列号 → {date, clock}（1900 历，含 1900-02-29 bug 的经典处理） */
+/** Excel 日期序列号 → {date, clock}（1900 历，含 1900-02-29 bug 的经典处理）；秒非 0 时保留到秒 */
 function fromSerial(n: number): { date: string; clock: string } | null {
   if (!(n > 20000 && n < 80000)) return null;
   const ms = Math.round((n - 25569) * 86400000);
@@ -498,7 +498,7 @@ function fromSerial(n: number): { date: string; clock: string } | null {
   const dayStart = Math.floor(n);
   return {
     date: `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`,
-    clock: n > dayStart ? `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}` : "",
+    clock: n > dayStart ? `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}${d.getUTCSeconds() ? ":" + pad(d.getUTCSeconds()) : ""}` : "",
   };
 }
 
@@ -509,7 +509,7 @@ export function parseDateTime(v: any): { date: string; clock: string } | null {
   if (v == null || v === "") return null;
   if (typeof v === "number") return fromSerial(v);
   if (v instanceof Date && !isNaN(v.getTime())) {
-    return { date: `${v.getFullYear()}-${pad2(v.getMonth() + 1)}-${pad2(v.getDate())}`, clock: `${pad2(v.getHours())}:${pad2(v.getMinutes())}` };
+    return { date: `${v.getFullYear()}-${pad2(v.getMonth() + 1)}-${pad2(v.getDate())}`, clock: `${pad2(v.getHours())}:${pad2(v.getMinutes())}${v.getSeconds() ? ":" + pad2(v.getSeconds()) : ""}` };
   }
   /* Excel 里日期列常被读成序列号（小数部分即时刻），字符串化之后在这里兜回来 */
   const raw = String(v).trim();
@@ -524,7 +524,7 @@ export function parseDateTime(v: any): { date: string; clock: string } | null {
   if (!m) return null;
   const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
   if (isNaN(d.getTime()) || d.getFullYear() !== Number(m[1]) || d.getMonth() !== Number(m[2]) - 1 || d.getDate() !== Number(m[3])) return null;
-  const clock = m[4] ? `${pad2(Number(m[4]))}:${pad2(Number(m[5] || 0))}` : "";
+  const clock = m[4] ? `${pad2(Number(m[4]))}:${pad2(Number(m[5] || 0))}${m[6] ? ":" + pad2(Number(m[6])) : ""}` : "";
   return { date: `${m[1]}-${pad2(Number(m[2]))}-${pad2(Number(m[3]))}`, clock };
 }
 
@@ -579,16 +579,17 @@ const cleanValue = (s: string): string => (NOTE_PLACEHOLDER.test((s || "").trim(
 const isBlankRow = (r: string[]): boolean => !(r || []).some(c => String(c ?? "").trim() !== "");
 
 /** 把一行的原始文本按映射抽成规范记录（含错误原因，便于界面提示） */
-export function extractRows(sh: BillSheet, map: ColumnMap, src: BillSource, existing?: Set<string>): ParsedBillRow[] {
+export function extractRows(sh: BillSheet, map: ColumnMap, src: BillSource, existing?: BillSigSet): ParsedBillRow[] {
   const out: ParsedBillRow[] = [];
-  const seen = new Map<string, number>();
+  const seenSigs = new BillSigSet();          // 本文件内已出现的指纹
+  const seenFirst = new Map<string, number>(); // 分钟键 → 首次出现的行号（报「与本文件第 N 行重复」用）
   const extraCols = noteExtraColumns(sh, map, src);
   sh.rows.forEach((r, i) => {
     const line = sh.headerRow + i + 2;
     if (isBlankRow(r)) return;
     const dtRaw = cell(r, map.date) || cell(r, map.time);
     const dt = parseDateTime(dtRaw);
-    const clockFromCol = cell(r, map.time).match(/(\d{1,2}):(\d{2})/);
+    const clockFromCol = cell(r, map.time).match(/(\d{1,2}):(\d{2})(?::(\d{2}))?/);
     const rawAmt = cell(r, map.amount);
     const rawIncome = cell(r, map.incomeAmount);
     const rawExpense = cell(r, map.expenseAmount);
@@ -621,7 +622,7 @@ export function extractRows(sh: BillSheet, map: ColumnMap, src: BillSource, exis
     const note = joinNote(cell(r, map.note), extraCols.map(c => cell(r, c)));
     const tags = cell(r, map.tags).split(/[,，、|\/]/).map(t => t.trim()).filter(Boolean).slice(0, 12);
     const row: ParsedBillRow = {
-      line, date: dt?.date ?? "", clock: dt?.clock || (clockFromCol ? `${pad2(Number(clockFromCol[1]))}:${clockFromCol[2]}` : ""),
+      line, date: dt?.date ?? "", clock: dt?.clock || (clockFromCol ? `${pad2(Number(clockFromCol[1]))}:${clockFromCol[2]}${clockFromCol[3] ? ":" + clockFromCol[3] : ""}` : ""),
       kind: kind === "ignore" || kind === null ? "expense" : kind,
       rawKind, amount: amount ?? 0,
       category: cleanValue(cell(r, map.category)), subcategory: cleanValue(cell(r, map.subcategory)),
@@ -636,29 +637,58 @@ export function extractRows(sh: BillSheet, map: ColumnMap, src: BillSource, exis
     else if (kind === "transfer" && !toAccount) row.error = "转账缺转入账户（可用「强制方向」按收支导入）";
     else if (kind === null) row.error = "收支类型无法判断（可用「强制方向」指定）";
     if (!row.error) {
-      const sig = billSignature(row);
-      if (existing && existing.has(sig)) row.dup = "与已有记录相同";
-      else if (seen.has(sig)) row.dup = `与本文件第 ${seen.get(sig)} 行重复`;
-      else seen.set(sig, line);
+      if (existing && existing.has(row)) row.dup = "与已有记录相同";
+      else if (seenSigs.has(row)) row.dup = `与本文件第 ${seenFirst.get(billMinuteKey(row)) ?? line} 行重复`;
+      else { seenSigs.add(row); seenFirst.set(billMinuteKey(row), line); }
     }
     out.push(row);
   });
   return out;
 }
 
-/** 疑似重复判定用的指纹：日期 + 时间 + 方向 + 金额 + 账户名 + 备注（带分钟，避免同日同额不同笔被合并） */
-export function billSignature(r: { date: string; clock?: string; kind: string; amount: number; account?: string; note?: string; toAccount?: string }): string {
-  return `${r.date} ${r.clock ?? ""}|${r.kind}|${r.amount.toFixed(2)}|${normValue(r.account ?? "")}|${normValue(r.toAccount ?? "")}|${normValue(r.note ?? "")}`;
+/* ── 重复判定：日期 + 时间 + 方向 + 金额 + 账户名 + 备注 ──
+   时间精度「两边都带秒才比秒」：新账单（支付宝 / 微信 / 钱迹）带秒，
+   老记录与手写 journal 只有 HH:mm——任一边缺秒就退回按分钟比，
+   同一分钟内的两笔同金额账单靠秒区分。 */
+
+interface BillSigRow { date: string; clock?: string; kind: string; amount: number; account?: string; note?: string; toAccount?: string }
+
+const hasClockSec = (clock?: string): boolean => (clock ?? "").split(":").length === 3;
+
+/** 分钟粒度指纹键（秒级比对在 BillSigSet 内部做） */
+function billMinuteKey(r: BillSigRow): string {
+  const hm = (r.clock ?? "").split(":").slice(0, 2).join(":");
+  return `${r.date}|${hm}|${r.kind}|${r.amount.toFixed(2)}|${normValue(r.account ?? "")}|${normValue(r.toAccount ?? "")}|${normValue(r.note ?? "")}`;
 }
 
-/** 已有记录的指纹集合（账户名参与比较，换账户后就不算重复了） */
-export function existingSignatures(records: LedgerRecord[], cfg: LedgerConfig): Set<string> {
+/** 重复指纹集合（账户名参与比较，换账户后就不算重复了） */
+export class BillSigSet {
+  /** 分钟键 → 该分钟内已存在的完整时刻（无秒记 ""） */
+  private byMinute = new Map<string, string[]>();
+
+  add(r: BillSigRow): void {
+    const key = billMinuteKey(r);
+    const list = this.byMinute.get(key) ?? [];
+    list.push(hasClockSec(r.clock) ? r.clock! : "");
+    this.byMinute.set(key, list);
+  }
+
+  has(r: BillSigRow): boolean {
+    const list = this.byMinute.get(billMinuteKey(r));
+    if (!list) return false;
+    if (!hasClockSec(r.clock)) return true;
+    return list.includes(r.clock!) || list.includes("");
+  }
+}
+
+/** 账本已有记录的指纹集合 */
+export function existingSignatures(records: LedgerRecord[], cfg: LedgerConfig): BillSigSet {
   const nameOf = (id: string) => cfg.accounts.find(a => a.id === id)?.name ?? "";
-  const set = new Set<string>();
-  records.forEach(r => set.add(billSignature({
+  const set = new BillSigSet();
+  records.forEach(r => set.add({
     date: r.date, clock: r.clock || "", kind: r.kind, amount: r.amount,
     account: nameOf(r.accountId), toAccount: r.kind === "transfer" ? nameOf(r.toAccountId ?? "") : "", note: r.note,
-  })));
+  }));
   return set;
 }
 
@@ -885,7 +915,11 @@ export const EXPORT_COLUMNS: ExportCol[] = [
   { key: "reimbAmount", label: "报销金额", get: (r) => r.reimbAmount || "" },
   { key: "address", label: "地址", get: (r) => r.address || "" },
   { key: "creator", label: "创建用户", get: (r) => r.creator || "" },
-  { key: "createdAt", label: "创建时间", get: (r) => new Date(r.createdAt || 0).toLocaleString("zh-CN") },
+  { key: "createdAt", label: "创建时间", get: (r) => {
+    const d = new Date(r.createdAt || 0);
+    const p = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  } },
 ];
 
 export const EXPORT_PRESETS: Record<string, { label: string; cols: string[] }> = {

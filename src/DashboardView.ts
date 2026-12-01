@@ -134,7 +134,7 @@ export class DashboardPage extends Component {
     const title = titleGroup.createDiv({ cls: "db-header-title" });
     setIcon(title, "book-open");
     title.createSpan({ text: "Daybook", cls: "db-header-title-text" });
-    titleGroup.createDiv({ cls: "db-header-date", text: moment().format("YYYY年MM月DD日 · dddd") });
+    titleGroup.createDiv({ cls: "db-header-date", text: moment().format("YYYY-MM-DD · dddd") });
 
     const actions = header.createDiv({ cls: "db-header-actions" });
     const refreshBtn = this.createIconButton(actions, "refresh-cw", "刷新数据");

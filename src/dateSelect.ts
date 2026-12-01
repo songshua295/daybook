@@ -52,7 +52,7 @@ export class DateSelectModal extends Modal {
     const selected = this.opts.value;
 
     const render = () => {
-      label.setText(`${this.viewYear}年${this.viewMonth + 1}月`);
+      label.setText(`${this.viewYear}-${String(this.viewMonth + 1).padStart(2, "0")}`);
       grid.empty();
       for (const w of ["一", "二", "三", "四", "五", "六", "日"]) {
         grid.createSpan({ cls: "db-date-select-weekday", text: w });

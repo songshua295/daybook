@@ -42,10 +42,10 @@ const SUB_TITLES: Record<SettingsSub, string> = { ledgers: "账本管理", accou
 /** 「所有交易」页的排序方式；金额排序按基准币折算口径比较 */
 type RecSort = "date-desc" | "date-asc" | "amt-desc" | "amt-asc";
 const REC_SORTS: { key: RecSort; label: string }[] = [
-  { key: "date-desc", label: "日期从新到旧" },
-  { key: "date-asc", label: "日期从旧到新" },
-  { key: "amt-desc", label: "金额从大到小" },
-  { key: "amt-asc", label: "金额从小到大" },
+  { key: "date-desc", label: "日期最新在前" },
+  { key: "date-asc",  label: "日期最早在前" },
+  { key: "amt-desc",  label: "金额 大→小" },
+  { key: "amt-asc",   label: "金额 小→大" },
 ];
 /** 「所有交易」页的筛选条件（全部为空 = 不筛选）。商家 = 记录的「商家 / 其他」字段精确值 */
 interface RecFilter {
@@ -296,7 +296,7 @@ class BudgetTotalModal extends Modal {
     input.focus();
     input.select();
     if (this.opts.current <= 0) {
-      contentEl.createDiv({ cls: "db-led-note", text: `从 ${this.opts.month.replace("-", "年")}月 起每月沿用` });
+      contentEl.createDiv({ cls: "db-led-note", text: `从 ${this.opts.month} 起每月沿用` });
     }
 
     const submit = (): void => {
@@ -417,6 +417,82 @@ class BudgetCategoryModal extends Modal {
     const ok = btns.createEl("button", { text: "保存", cls: "mod-cta" });
     ok.onclick = submit;
     input.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); submit(); } });
+  }
+
+  onClose(): void { this.contentEl.empty(); }
+}
+
+/** 删除账本：选记录去向（删除 / 转移 / 保留不归类），确认后一并执行 */
+class LedgerDeleteModal extends Modal {
+  constructor(
+    app: App,
+    private opts: {
+      ledgerName: string;
+      count: number;
+      targets: { id: string; name: string }[];
+      onConfirm: (mode: "delete" | "move" | "keep", targetId: string) => void;
+    },
+  ) {
+    super(app);
+  }
+
+  onOpen(): void {
+    const { contentEl } = this;
+    const { ledgerName, count, targets } = this.opts;
+    contentEl.createEl("h3", { text: "删除账本" });
+    contentEl.createDiv({ cls: "db-led-note", text: `「${ledgerName}」下有 ${count} 条记录` });
+
+    let mode: "delete" | "move" | "keep" = targets.length ? "move" : "keep";
+    let targetId = targets[0]?.id ?? "";
+    const options: { key: "delete" | "move" | "keep"; label: string }[] = [
+      { key: "delete", label: "删除这些记录" },
+      ...(targets.length ? [{ key: "move" as const, label: "转移到其他账本" }] : []),
+      { key: "keep", label: "保留记录，不再按账本归类" },
+    ];
+    const rows: HTMLElement[] = [];
+    const list = contentEl.createDiv({ cls: "db-led-del-opts" });
+    options.forEach(o => {
+      const row = list.createDiv({
+        cls: `db-led-del-opt${o.key === mode ? " is-on" : ""}`,
+        attr: { role: "button", tabindex: "0", "aria-pressed": String(o.key === mode) },
+      });
+      row.createDiv({ cls: `db-led-del-radio${o.key === mode ? " is-on" : ""}` });
+      row.createSpan({ text: o.label });
+      rows.push(row);
+      row.addEventListener("click", () => { mode = o.key; sync(); });
+      row.addEventListener("keydown", e => {
+        if ((e.key === "Enter" || e.key === " ") && !e.repeat) { e.preventDefault(); mode = o.key; sync(); }
+      });
+    });
+    /* 转移目标下拉：仅「转移」选中时显示 */
+    const moveIdx = options.findIndex(o => o.key === "move");
+    const field = moveIdx >= 0 ? list.createDiv({ cls: "db-led-del-move" }) : null;
+    if (field && moveIdx >= 0) {
+      new NotionSelect(field, {
+        options: targets.map(t => ({ value: t.id, label: t.name })),
+        value: targetId,
+        searchPlaceholder: "搜索账本…",
+        ariaLabel: "转移目标账本",
+        onSelect: v => { targetId = v; },
+      });
+    }
+    const sync = (): void => {
+      rows.forEach((row, k) => {
+        const on = options[k].key === mode;
+        row.classList.toggle("is-on", on);
+        row.setAttribute("aria-pressed", String(on));
+        const radio = row.querySelector(".db-led-del-radio");
+        if (radio) radio.classList.toggle("is-on", on);
+      });
+      field?.classList.toggle("is-hidden", mode !== "move");
+    };
+    sync();
+
+    const btns = contentEl.createDiv({ cls: "db-mood-modal-btns" });
+    const cancel = btns.createEl("button", { text: "取消" });
+    cancel.onclick = () => this.close();
+    const ok = btns.createEl("button", { text: "删除账本", cls: "mod-warning" });
+    ok.onclick = () => { this.close(); this.opts.onConfirm(mode, mode === "move" ? targetId : ""); };
   }
 
   onClose(): void { this.contentEl.empty(); }
@@ -1025,7 +1101,7 @@ export class LedgerPage {
     const d = moment(date);
     const wrap = parent.createDiv({ cls: "db-led-day" });
     const head = wrap.createDiv({ cls: "db-led-day-head" });
-    head.createSpan({ cls: "db-led-day-date", text: `${d.format("M月D日")} ${WEEK[d.day()]}` });
+    head.createSpan({ cls: "db-led-day-date", text: `${d.format("YYYY-MM-DD")} ${WEEK[d.day()]}` });
     const daySum = summarize(dayRecs, this.cfg);
     const trSum = round2(dayRecs.filter(r => r.kind === "transfer").reduce((s, r) => s + baseAmount(r, this.cfg), 0));
     const sums = head.createSpan({ cls: "db-led-day-sums" });
@@ -1360,7 +1436,7 @@ export class LedgerPage {
     });
     const dayRecs = recs.filter(r => r.date === this.selDate);
     if (dayRecs.length) this.dayCard(body, this.selDate, dayRecs);
-    else body.createDiv({ cls: "db-led-empty", text: `${moment(this.selDate).format("M月D日")} 还没有记录。` });
+    else body.createDiv({ cls: "db-led-empty", text: `${this.selDate} 还没有记录。` });
   }
 
   private stepMonth(delta: number): void {
@@ -1407,7 +1483,7 @@ export class LedgerPage {
         e.stopPropagation();
         opts.onNav?.(-1);
       });
-      const label = nav.createSpan({ cls: "db-led-nav-label", text: `${ym.replace("-", "年")}月` });
+      const label = nav.createSpan({ cls: "db-led-nav-label", text: ym });
       label.toggleClass("is-empty", !recs.length);
       if (opts.onNavLabel) {
         label.addEventListener("click", e => {
@@ -2285,8 +2361,8 @@ export class LedgerPage {
     hero.createDiv({
       cls: `db-led-asset-hero-sub${monthRecs.length ? "" : " is-empty"}`,
       text: monthRecs.length
-        ? `${this.month.replace("-", "年")}月　转入 ${fmtMoney(round2(inSum))} · 转出 ${fmtMoney(round2(outSum))}`
-        : `${this.month.replace("-", "年")}月暂无流水`,
+        ? `${this.month}　转入 ${fmtMoney(round2(inSum))} · 转出 ${fmtMoney(round2(outSum))}`
+        : `${this.month} 暂无流水`,
     });
 
     /* 视图切换：流水（全部历史）/ 统计（走势 + 两张环形图） */
@@ -2354,7 +2430,7 @@ export class LedgerPage {
     if (moneyOut > 0) {
       ioSlices.push({ label: "转出", total: moneyOut, count: outCount, frac: total > 0 ? moneyOut / total : 0, color: EXPENSE_COLORS[0] });
     }
-    const ioCard = this.card(body, `${this.month.replace("-", "年")}月 转入 / 转出`);
+    const ioCard = this.card(body, `${this.month} 转入 / 转出`);
     ioCard.addClass("db-led-rpt-card");
     const ioTop = ioCard.createDiv({ cls: "db-led-rpt-top" });
     this.reportDonut(ioTop.createDiv({ cls: "db-led-rpt-donut" }), ioSlices, "净流入", fmtMoney(round2(moneyIn - moneyOut)));
@@ -2376,7 +2452,7 @@ export class LedgerPage {
       groups.set(key, round2((groups.get(key) || 0) + baseAmount(r, this.cfg)));
       expTotal += baseAmount(r, this.cfg);
     });
-    const catCard = this.card(body, `${this.month.replace("-", "年")}月 支出分类`);
+    const catCard = this.card(body, `${this.month} 支出分类`);
     catCard.addClass("db-led-rpt-card");
     const catTop = catCard.createDiv({ cls: "db-led-rpt-top" });
     const catSlices = toSlices([...groups].map(([label, t]) => ({ label, total: t })), EXPENSE_COLORS, REPORT_SLICES);
@@ -2406,7 +2482,7 @@ export class LedgerPage {
     head.createSpan({ cls: "db-led-rpt-chart-title", text: "每日余额" });
     head.createSpan({
       cls: "db-led-rpt-chart-sub",
-      text: `${ym.replace("-", "年")}月 · 月初 ${fmtMoney(values[0])} → 月末 ${fmtMoney(values[values.length - 1])}`,
+      text: `${ym} · 月初 ${fmtMoney(values[0])} → 月末 ${fmtMoney(values[values.length - 1])}`,
     });
 
     const chart = card.createDiv({ cls: "db-led-rpt-chart is-in" });
@@ -2452,7 +2528,7 @@ export class LedgerPage {
       t.textContent = d === 1 || d === days || d % 5 === 0 ? String(d) : "";
     });
     const foot = chart.createDiv({ cls: "db-led-rpt-chart-foot" });
-    foot.setText(`${ym.replace("-", "年")}月每日收盘余额；用上方箭头切换月份。`);
+    foot.setText(`${ym} 每日收盘余额；用上方箭头切换月份。`);
   }
 
   /* ────────────────────────── 统计 ────────────────────────── */
@@ -2577,7 +2653,7 @@ export class LedgerPage {
     prev.addEventListener("click", () => onStep(-1));
     nav.createSpan({
       cls: `db-led-nav-label${hasData && !hasData(displayed) ? " is-empty" : ""}`,
-      text: `${displayed.replace("-", "年")}月`,
+      text: displayed,
     });
     const next = nav.createEl("button", { cls: "db-led-nav-btn", attr: { type: "button", "aria-label": "下一月" } });
     setIcon(next, "chevron-right");
@@ -2978,7 +3054,7 @@ export class LedgerPage {
     top.addClass("db-led-rptd-card");
     const hero = top.createDiv({ cls: "db-led-rptd-hero" });
     hero.createDiv({ cls: "db-led-rptd-total", text: fmtMoney(total) });
-    hero.createDiv({ cls: "db-led-rptd-cap", text: `${this.month.replace("-", "年")}月${isOut ? "支出" : "收入"}` });
+    hero.createDiv({ cls: "db-led-rptd-cap", text: `${this.month} ${isOut ? "支出" : "收入"}` });
     this.reportDonut(hero.createDiv({ cls: "db-led-rpt-donut is-big" }), slices, "占比", `${slices.length} 项`);
 
     const list = this.card(body, "分类明细");
@@ -3232,6 +3308,31 @@ export class LedgerPage {
     }).render();
   }
 
+  /**
+   * 删除账本弹窗：账本下还有记录时选记录的去向——删除 / 转移到其他账本 / 保留（不再按账本归类）。
+   * 没有其他账本可转移时不出现「转移」项。
+   */
+  private ledgerDeleteModal(l: { id: string; name: string }, count: number, refresh: () => void): void {
+    const cfg = this.cfg;
+    const targets = cfg.ledgers.filter(x => x.id !== l.id);
+    new LedgerDeleteModal(this.app, {
+      ledgerName: l.name, count, targets: targets.map(x => ({ id: x.id, name: x.name })),
+      onConfirm: (mode, targetId) => {
+        void (async () => {
+          if (mode === "delete") {
+            const ids = this.store.records.filter(r => r.ledgerId === l.id).map(r => r.id);
+            await this.store.deleteRecordsBulk(ids);
+          } else {
+            await this.store.retargetLedger(l.id, mode === "move" ? targetId : "");
+          }
+          cfg.ledgers = cfg.ledgers.filter(x => x.id !== l.id);
+          await this.saveCfg();
+          refresh();
+        })();
+      },
+    }).open();
+  }
+
   /** 账本管理内容（折叠区内，直接排行） */
   private renderLedgerSection(parent: HTMLElement, refresh: () => void): void {
     const cfg = this.cfg;
@@ -3240,9 +3341,13 @@ export class LedgerPage {
       if (v) { cfg.ledgers[i].name = v; await this.saveCfg(); }
     }, async () => {
       const used = this.store.records.filter(r => r.ledgerId === l.id).length;
-      new ConfirmModal(this.app, "删除账本", used ? `「${l.name}」下还有 ${used} 条记录，删除后记录仍保留但不再按此账本归类。` : `确定删除「${l.name}」？`, "删除", () => {
-        void (async () => { cfg.ledgers.splice(i, 1); await this.saveCfg(); refresh(); })();
-      }).open();
+      if (!used) {
+        new ConfirmModal(this.app, "删除账本", `确定删除「${l.name}」？`, "删除", () => {
+          void (async () => { cfg.ledgers.splice(i, 1); await this.saveCfg(); refresh(); })();
+        }).open();
+        return;
+      }
+      this.ledgerDeleteModal(l, used, refresh);
     })));
     this.addLink(parent, "添加账本", async () => { cfg.ledgers.push({ id: uid(), name: "新账本" }); await this.saveCfg(); refresh(); });
   }

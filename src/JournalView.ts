@@ -136,7 +136,7 @@ function formatDueDate(dateStr: string): string {
   if (diff === 1) return "\u660E\u5929";
   if (diff < 0) return `${Math.abs(diff)}\u5929\u524D`;
   if (diff <= 7) return `${diff}\u5929\u540E`;
-  return `${due.month() + 1}月${due.date()}日`;
+  return due.format("YYYY-MM-DD");
 }
 
 /** 习惯打卡备注输入弹窗 */
@@ -779,7 +779,7 @@ export class HabitDetailModal extends Modal {
   private renderCalendar(body: HTMLElement) {
     const rows = this.data?.rows ?? [];
     const todayStr = moment().format("YYYY-MM-DD");
-    const monthLabel = moment(`${this.heatMonth}-01`, "YYYY-MM-DD").format("YYYY年M月");
+    const monthLabel = moment(`${this.heatMonth}-01`, "YYYY-MM-DD").format("YYYY-MM");
     const cells = monthCalendarCells(rows, this.habit, this.heatMonth, todayStr);
     const attendance = !!this.habit.attendance;
 
@@ -878,7 +878,7 @@ export class HabitDetailModal extends Modal {
     const nav = head.createDiv({ cls: "db-heatmap-range" });
     nav.createDiv({
       cls: "db-heatmap-range-label",
-      text: moment(`${this.heatMonth}-01`, "YYYY-MM-DD").format("YYYY年M月"),
+      text: moment(`${this.heatMonth}-01`, "YYYY-MM-DD").format("YYYY-MM"),
     });
 
     const prev = makeActivatable(nav.createDiv({

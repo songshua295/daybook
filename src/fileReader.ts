@@ -160,7 +160,7 @@ const IMAGE_EXTS = ["png", "jpg", "jpeg", "gif", "bmp", "svg", "webp"];
 /** 按日期分组的条目列表 */
 export interface DayGroup {
   date: string;       // YYYY-MM-DD
-  dateLabel: string;  // "今天" / "昨天" / "3月25日"
+  dateLabel: string;  // "今天" / "昨天" / "2026-03-25"
   entries: JournalEntry[];
 }
 
@@ -620,7 +620,7 @@ function buildSectionMap(sections: SectionConfig[]): Record<string, SectionConfi
 }
 
 /**
- * 格式化日期标签（今天/昨天/N月N日）
+ * 格式化日期标签（今天/昨天/YYYY-MM-DD）
  */
 export function formatDateLabel(dateStr: string): string {
   const today = new Date();
@@ -633,8 +633,6 @@ export function formatDateLabel(dateStr: string): string {
   if (dateStr === fmt(today)) return "今天";
   if (dateStr === fmt(yesterday)) return "昨天";
 
-  const match = dateStr.match(/^\d{4}-(\d{2})-(\d{2})$/);
-  if (match) return `${parseInt(match[1])}月${parseInt(match[2])}日`;
   return dateStr;
 }
 
@@ -859,7 +857,7 @@ export function genBlockId(): string {
   return s;
 }
 
-/** 格式化截止日期为友好显示（今天/明天/N天后/N天前/M月D日） */
+/** 格式化截止日期为友好显示（今天/明天/N天后/N天前/YYYY-MM-DD） */
 export function formatTodoDue(dateStr: string): string {
   const due = moment(dateStr).startOf("day");
   const diff = due.diff(moment().startOf("day"), "day");
@@ -867,7 +865,7 @@ export function formatTodoDue(dateStr: string): string {
   if (diff === 1) return "明天";
   if (diff < 0) return `${Math.abs(diff)}天前`;
   if (diff <= 7) return `${diff}天后`;
-  return `${due.month() + 1}月${due.date()}日`;
+  return due.format("YYYY-MM-DD");
 }
 
 /** 判断待办是否过期（截止日期早于今天） */

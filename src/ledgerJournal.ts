@@ -263,7 +263,7 @@ export function serializeYearJournal(records: LedgerRecord[], cfg: LedgerConfig)
 
   for (const r of sorted) {
     const cur = r.currency || cfg.baseCurrency;
-    const clock = r.clock && /^\d{1,2}:\d{2}$/.test(r.clock) ? ` ${r.clock}` : "";
+    const clock = r.clock && /^\d{1,2}:\d{2}(:\d{2})?$/.test(r.clock) ? ` ${r.clock}` : "";
     const header = `${r.date}${clock} * ${txDescription(r, cfg)}${serializeTags(recordTags(r))}`;
     out.push(header);
 
@@ -356,13 +356,13 @@ export function parseYearJournal(
     if (!line.trim() || /^\s*[;#]/.test(line)) { i++; continue; }
 
     const headerMatch = line.match(
-      /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:\s+(\d{1,2}):(\d{2})(?::\d{2})?)?\s*[*!]?\s*([^;]*?)\s*(?:;\s*(.*))?$/
+      /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?\s*[*!]?\s*([^;]*?)\s*(?:;\s*(.*))?$/
     );
     if (!headerMatch) { fail("跳过无法识别的行", line); i++; continue; }
 
-    const [, ys, ms, ds, hs, mins, descRaw, commentRaw] = headerMatch;
+    const [, ys, ms, ds, hs, mins, secs, descRaw, commentRaw] = headerMatch;
     const date = `${ys}-${ms.padStart(2, "0")}-${ds.padStart(2, "0")}`;
-    const headerTime = hs !== undefined ? `${hs.padStart(2, "0")}:${mins}` : undefined;
+    const headerTime = hs !== undefined ? `${hs.padStart(2, "0")}:${mins}${secs ? ":" + secs : ""}` : undefined;
     const tags = parseTags(commentRaw);
     const desc = (descRaw ?? "").trim();
 

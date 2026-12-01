@@ -317,7 +317,7 @@ export class TaskDetailModal extends Modal {
       due.addClass(overdue ? "is-overdue" : "is-set");
       due.setAttribute("aria-label", `截止日期 ${parent.dueDate}${overdue ? "（已逾期）" : ""}，点击修改`);
       due.createSpan({ cls: "db-td-due-wd", text: WEEKDAYS[m.day()] });
-      due.createSpan({ cls: "db-td-due-date", text: `${m.year()}年${m.month() + 1}月${m.date()}日` });
+      due.createSpan({ cls: "db-td-due-date", text: m.format("YYYY-MM-DD") });
       if (overdue) due.createSpan({ cls: "db-td-due-flag", text: "已逾期" });
     } else {
       due.addClass("is-empty");

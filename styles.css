@@ -6671,9 +6671,40 @@ body .db-journal-root .db-filter-q:focus {
   .db-led-check-row:hover .db-led-checkbox { border-color: color-mix(in srgb, var(--db-accent) 65%, var(--db-border)); }
 }
 
+/* 删除账本弹窗：记录去向单选行 + 转移目标下拉 */
+.db-led-del-opts { display: flex; flex-direction: column; margin: 6px 0 4px; }
+.db-led-del-opt {
+  display: flex; align-items: center; gap: 10px;
+  min-height: 40px; padding: 6px 8px; border-radius: 4px;
+  cursor: pointer; user-select: none; font-size: 13.5px; color: var(--db-text);
+}
+@media (hover: hover) {
+  .db-led-del-opt:hover { background: var(--db-bg-hover); }
+}
+.db-led-del-opt.is-on { background: color-mix(in srgb, var(--db-accent) 8%, transparent); }
+.db-led-del-radio {
+  flex: 0 0 auto; width: 16px; height: 16px; border-radius: 50%;
+  border: 1.5px solid var(--db-border); background: var(--db-surface); position: relative;
+}
+.db-led-del-radio.is-on { border-color: var(--db-accent); }
+.db-led-del-radio.is-on::after {
+  content: ""; position: absolute; inset: 3px; border-radius: 50%; background: var(--db-accent);
+}
+.db-led-del-move { padding: 2px 8px 8px 34px; }
+.db-led-del-move.is-hidden { display: none; }
+
 /* 预览：统计条 + 勾选列表 */
 .db-led-io-bar { gap: 8px; }
 .db-led-io-stat { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; color: var(--db-text-muted); }
+/* 统计项即筛选入口：可点的项做成胶囊，选中态加底色 */
+.db-led-io-stat .is-click {
+  cursor: pointer; user-select: none;
+  border-radius: 999px; padding: 2px 8px; margin: -2px -8px;
+}
+@media (hover: hover) {
+  .db-led-io-stat .is-click:hover { background: var(--db-bg-hover); }
+}
+.db-led-io-stat .is-click.is-on { background: color-mix(in srgb, var(--db-text) 8%, transparent); font-weight: 600; }
 .db-led-io-stat .is-sel { color: var(--db-accent); font-weight: 600; }
 .db-led-io-stat .is-bad { color: color-mix(in srgb, var(--led-out) 82%, var(--db-text)); }
 .db-led-io-stat .is-dup { color: var(--db-text-sub); }
@@ -9022,6 +9053,7 @@ body .db-journal-root .db-filter-q:focus {
   .db-ns-row { min-height: 40px; }
   .db-led-input { min-height: 44px; }
   .db-led-chip { min-height: 36px; padding: 7px 14px; }
+  .db-led-io-stat .is-click { padding: 6px 10px; margin: -6px -10px; }
   .db-led-cat { min-height: 40px; }
   .db-led-nav-btn { width: 44px; height: 44px; }
   .db-led-del { width: 44px; height: 44px; }

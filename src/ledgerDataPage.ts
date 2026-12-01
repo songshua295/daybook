@@ -59,6 +59,8 @@ export class LedgerDataPage {
   private maps: ValueMaps = { category: {}, account: {}, toAccount: {}, currency: {}, autoCreate: true };
   private busy = false;
   private previewLimit = 150;
+  /** 预览列表筛选：全部 / 无效 / 重复 / 不计收支（点统计条切换，用于快速核对异常行） */
+  private previewFilter: "all" | "invalid" | "dup" | "skip" = "all";
   private statSelEl: HTMLElement | null = null;
   private importCountEl: HTMLElement | null = null;
 
@@ -302,6 +304,7 @@ export class LedgerDataPage {
       : ensureValueMaps(this.cfg, this.rows, { category: {}, account: {}, toAccount: {}, currency: {}, autoCreate: this.maps.autoCreate });
     if (!this.ledgerId) this.ledgerId = this.cfg.ledgers[0]?.id ?? "";
     this.previewLimit = 150;
+    this.previewFilter = "all";
   }
 
   private renderDetect(body: HTMLElement): void {
@@ -474,7 +477,7 @@ export class LedgerDataPage {
     if (valueCounts(this.rows, r => r.toAccount).size) this.valueCard(body, "toAccount", "转入账户", (value) => this.accountOptions("toAccount", value));
     if (valueCounts(this.rows, r => r.currency).size) this.valueCard(body, "currency", "币种", (value) => this.currencyOptions(value));
 
-    this.footNav(body, "下一步：核对记录", () => { this.previewLimit = 150; this.go("preview"); });
+    this.footNav(body, "下一步：核对记录", () => { this.previewLimit = 150; this.previewFilter = "all"; this.go("preview"); });
   }
 
   private defaultTarget(key: "category" | "account" | "toAccount" | "currency", value: string): string {
@@ -569,14 +572,25 @@ export class LedgerDataPage {
 
   private renderPreview(body: HTMLElement): void {
     const rows = this.rows;
-    const invalid = rows.filter(r => r.error).length;
+    const invalid = rows.filter(r => r.error && !r.ignored).length;
+    const skip = rows.filter(r => r.ignored).length;
     const dup = rows.filter(r => r.dup && !r.error).length;
     const bar = body.createDiv({ cls: "db-led-card db-led-io-bar" });
     const stat = bar.createDiv({ cls: "db-led-io-stat" });
-    stat.createSpan({ text: `共 ${rows.length} 行` });
+    /* 统计项即筛选入口：点谁列表只显示谁，再点一次回到全部 */
+    const statBtn = (text: string, key: "all" | "invalid" | "dup" | "skip", cls?: string) => {
+      const el = stat.createSpan({ cls: `is-click${this.previewFilter === key ? " is-on" : ""}${cls ? " " + cls : ""}`, text });
+      el.addEventListener("click", () => {
+        this.previewFilter = this.previewFilter === key ? "all" : key;
+        this.previewLimit = 150;
+        this.render();
+      });
+    };
+    statBtn(`共 ${rows.length} 行`, "all");
     this.statSelEl = stat.createSpan({ cls: "is-sel", text: `已选 ${this.countSel()}` });
-    if (invalid) stat.createSpan({ cls: "is-bad", text: `无效 ${invalid}` });
-    if (dup) stat.createSpan({ cls: this.skipDup ? "is-dup" : "is-warn", text: `重复 ${dup}${this.skipDup ? "（不导入）" : ""}` });
+    if (invalid) statBtn(`无效 ${invalid}`, "invalid", "is-bad");
+    if (dup) statBtn(`重复 ${dup}${this.skipDup ? "（不导入）" : ""}`, "dup", this.skipDup ? "is-dup" : "is-warn");
+    if (skip) statBtn(`不计收支 ${skip}`, "skip", "is-dup");
     const tools = bar.createDiv({ cls: "db-led-io-tools" });
     const chip = (text: string, fn: () => void) => { const c = tools.createEl("button", { cls: "db-led-chip", attr: { type: "button" }, text }); c.addEventListener("click", fn); };
     chip("全选", () => { this.sel = rows.map(() => true); this.render(); });
@@ -590,11 +604,18 @@ export class LedgerDataPage {
     this.importCountEl = cta.createSpan({ text: `导入选中的 ${this.countSel()} 条` });
     cta.addEventListener("click", () => void this.commit());
 
+    const idxs: number[] = [];
+    rows.forEach((r, i) => {
+      if (this.previewFilter === "invalid" && !(r.error && !r.ignored)) return;
+      if (this.previewFilter === "skip" && !r.ignored) return;
+      if (this.previewFilter === "dup" && !(r.dup && !r.error)) return;
+      idxs.push(i);
+    });
     const card = body.createDiv({ cls: "db-led-card db-led-io-list" });
-    const shown = Math.min(this.previewLimit, rows.length);
-    for (let i = 0; i < shown; i++) this.previewRow(card, i);
-    if (rows.length > shown) {
-      const more = card.createEl("button", { cls: "db-led-add", attr: { type: "button" }, text: `显示更多（还有 ${rows.length - shown} 行）` });
+    const shown = Math.min(this.previewLimit, idxs.length);
+    for (let k = 0; k < shown; k++) this.previewRow(card, idxs[k]);
+    if (idxs.length > shown) {
+      const more = card.createEl("button", { cls: "db-led-add", attr: { type: "button" }, text: `显示更多（还有 ${idxs.length - shown} 行）` });
       more.addEventListener("click", () => { this.previewLimit += 300; this.render(); });
     }
 
@@ -616,7 +637,7 @@ export class LedgerDataPage {
     });
     const mid = row.createDiv({ cls: "db-led-io-mid" });
     const t = moment(r.date, "YYYY-MM-DD");
-    mid.createDiv({ cls: "db-led-io-title", text: `${t.isValid() ? t.format("M月D日") : r.date || "日期异常"}${r.clock ? " " + r.clock : ""} · 第 ${r.line} 行` });
+    mid.createDiv({ cls: "db-led-io-title", text: `${t.isValid() ? t.format("YYYY-MM-DD") : r.date || "日期异常"}${r.clock ? " " + r.clock : ""} · 第 ${r.line} 行` });
     const mapText = this.mappingText(r);
     mid.createDiv({ cls: "db-led-io-sub", text: mapText });
     if (r.error) mid.createDiv({ cls: "db-led-io-err", text: r.error });
