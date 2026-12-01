@@ -868,7 +868,7 @@ export class LedgerPage {
 
   private catOf(id: string) { return this.cfg.categories.find(c => c.id === id); }
   private acctOf(id: string) { return this.cfg.accounts.find(a => a.id === id); }
-  private ledgerName(id: string) { return this.cfg.ledgers.find(l => l.id === id)?.name ?? "默认账本"; }
+  private ledgerName(id: string) { return this.cfg.ledgers.find(l => l.id === id)?.name ?? "未归类"; }
 
   private catLabel(r: LedgerRecord): string {
     const cat = this.catOf(r.categoryId);

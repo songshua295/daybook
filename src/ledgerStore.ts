@@ -792,6 +792,23 @@ export class LedgerStore {
     return n;
   }
 
+  /**
+   * 删除账本时处理其记录：toId = 转移目标账本；传 "" = 保留记录但不再按账本归类。
+   * 只重写涉及的年份文件，返回受影响条数。
+   */
+  async retargetLedger(fromId: string, toId: string): Promise<number> {
+    const years = new Set<string>();
+    let n = 0;
+    this.records.forEach(r => {
+      if (r.ledgerId !== fromId) return;
+      r.ledgerId = toId;
+      years.add(yearOf(r.date));
+      n++;
+    });
+    for (const y of years) await this.persistYear(y);
+    return n;
+  }
+
   /** 导出账单文件到 <ledgerFolder>/export/，返回仓库内路径 */
   async writeExport(fileName: string, text: string): Promise<string> {
     const safe = fileName.replace(/[\\/:*?"<>|]/g, "_");

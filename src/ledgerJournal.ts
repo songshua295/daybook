@@ -441,7 +441,7 @@ export function parseYearJournal(
       subId,
       accountId,
       toAccountId,
-      ledgerId: tags.led || cfg.ledgers[0]?.id || "",
+      ledgerId: tags.led || "",
       refund: ref,
       discount: disc,
       note,
