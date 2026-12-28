@@ -1905,6 +1905,23 @@ export class DaybookView extends ItemView {
   private syncTopbarForSubpage(): void {
     const editing = !!(this.ledgerPage?.isSubpageOpen() || this.dramaPage?.isEditing());
     this.topbarEl?.toggleClass("is-subpage-hidden", Platform.isMobileApp && editing);
+    this.syncSubStickyTop();
+  }
+
+  /**
+   * 二级页头吸顶偏移（--db-sub-sticky-top，styles.css 各页内二级页头引用）：
+   * 章节顶栏可见时 = 顶栏吸顶位（is-inset 的内联 top）+ 顶栏实际高度，
+   * 手机端二级页顶栏收起时 = 0（页头自带状态栏 padding 避让）。
+   */
+  private syncSubStickyTop(): void {
+    const bar = this.topbarEl;
+    if (!bar) return;
+    const root = bar.closest(".db-journal-root") as HTMLElement | null;
+    if (!root) return;
+    const top = bar.classList.contains("is-subpage-hidden")
+      ? "0px"
+      : `${(parseFloat(bar.style.top || "0") || 0) + bar.offsetHeight}px`;
+    root.style.setProperty("--db-sub-sticky-top", top);
   }
 
   /**
@@ -1929,6 +1946,8 @@ export class DaybookView extends ItemView {
     bar.style.top = on ? `${inset}px` : "";
     bar.style.marginTop = on ? `${inset}px` : "";
     bar.style.setProperty("--db-topbar-overlap", on ? `${inset}px` : "");
+    /* 顶栏吸顶位变了，二级页头的吸顶偏移跟着刷新 */
+    this.syncSubStickyTop();
   }
 
   /**

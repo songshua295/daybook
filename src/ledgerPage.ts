@@ -971,7 +971,9 @@ export class LedgerPage {
       /* 预算页是首页二级入口：页头左侧固定给返回（PC 端没有系统返回键）。
          来源页缺失时兜底回首页，保证按钮不会因为状态异常而消失。 */
       if (this.page === "budget") {
-        /* 预算页是主页面级入口（顶栏不收起）：返回做成 ⌄ 共用按钮，排到左侧 */
+        /* 预算页是主页面级入口（顶栏不收起）：返回做成 ⌄ 共用按钮，排到左侧；
+           页头吸顶（.db-led-header-sticky），长预算列表滑到底不用回顶就能返回 */
+        header.addClass("db-led-header-sticky");
         const back = createSubBackBtn(header, "返回上一页", () => {
           const to = this.budgetBackTo && this.budgetBackTo !== "budget" ? this.budgetBackTo : "home";
           this.setPage(to);

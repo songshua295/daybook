@@ -6309,8 +6309,17 @@ body .db-journal-root .db-filter-q:focus {
   gap: 10px;
   flex-wrap: wrap;
 }
-/* 预算页头：返回用全插件统一的「⌄ 收起」（.db-sub-head-btn），排到左侧与右侧主按钮相对 */
+/* 预算页头：返回用全插件统一的「⌄ 收起」（.db-sub-head-btn），排到左侧与右侧主按钮相对。
+   带返回的预算页头吸顶：长预算列表滑到底不用回顶就能返回 */
 .db-led-header .db-led-header-back { margin-right: auto; }
+.db-led-header.db-led-header-sticky {
+  position: sticky;
+  top: var(--db-sub-sticky-top, 0px);
+  z-index: 5;
+  padding: 2px 0;
+  background: var(--db-bg);
+  border-bottom: 1px solid var(--db-border);
+}
 .db-led-header .db-led-add, .db-led-subhead .db-led-add {
   display: inline-flex;
   align-items: center;
@@ -8266,12 +8275,19 @@ body .db-journal-root .db-filter-q:focus {
 
 /* 二级页头：返回（.db-sub-head-btn 共用 ⌄）+ 居中标题（.db-sub-head-title）+ 右侧动作。
    手机端章节顶栏收起后，这里就是页面的最顶栏：padding-top 消化状态栏（--db-sub-top-inset），
-   并压一条发丝线与任务详情顶栏同款 */
+   并压一条发丝线与任务详情顶栏同款。
+   页内二级页头随页面吸顶（--db-sub-sticky-top 由 JournalView 按章节顶栏实测写入，
+   手机端顶栏收起时为 0）：长内容滑到底仍能直接返回 */
 .db-led-subhead {
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 2px 8px;
+  position: sticky;
+  top: var(--db-sub-sticky-top, 0px);
+  z-index: 5;
+  background: var(--db-bg);
+  border-bottom: 1px solid var(--db-border);
 }
 
 /* 二级页内小标题与分组容器 */
@@ -8759,6 +8775,13 @@ body .db-journal-root .db-filter-q:focus {
   /* 页面自己滚，不在卡内滚：卡内滚动会把表单和吸底条截成两个滚动区 */
   overflow: visible;
   padding: 14px 16px 16px;
+}
+/* 页内编辑二级页：头部与吸底保存条成对吸顶 / 吸底，长表单滑到底不用回顶关闭 */
+.db-led-sheet.is-embed .db-led-sheet-head {
+  position: sticky;
+  top: var(--db-sub-sticky-top, 0px);
+  z-index: 6;
+  background: var(--db-surface);
 }
 .db-led-sheet.is-embed .db-led-sheet-foot {
   position: sticky;
@@ -9875,7 +9898,8 @@ body .db-journal-root .db-filter-q:focus {
 .db-drama-bump-icon svg,
 .db-drama-link-icon svg { width: 13px; height: 13px; }
 
-/* ── 编辑二级页：顶栏与任务详情同款（.db-sub-head 的按钮 / 标题），整宽发丝线分隔 ── */
+/* ── 编辑二级页：顶栏与任务详情同款（.db-sub-head 的按钮 / 标题），整宽发丝线分隔。
+   头部吸顶（与底部操作条 .db-drama-actions 的吸底成对），长属性表单滑到底仍能收起 ── */
 .db-drama-subhead {
   display: flex;
   align-items: center;
@@ -9883,6 +9907,10 @@ body .db-journal-root .db-filter-q:focus {
   min-width: 0;
   padding: 6px 8px;
   border-bottom: 1px solid var(--db-border);
+  position: sticky;
+  top: var(--db-sub-sticky-top, 0px);
+  z-index: 5;
+  background: var(--db-surface);
 }
 
 /* ── 编辑页底部操作条：外层铺满整宽（背景 + 发丝线贴屏幕边），内层按内容列留边 ── */
